@@ -1,0 +1,45 @@
+* { box-sizing: border-box; }
+body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; background: #e5e7eb; }
+.bar { position: fixed; top: 10px; right: 10px; display: flex; gap: 8px; }
+.bar button { padding: 8px 16px; border: 0; border-radius: 6px; background: #2563eb; color: #fff; font-size: 14px; cursor: pointer; }
+.bar button#closeBtn { background: #6b7280; }
+.r { display: flex; justify-content: space-between; gap: 8px; }
+.c { text-align: center; } .b { font-weight: bold; } .i { font-style: italic; }
+.muted { color: #555; font-size: 12px; }
+
+/* 80mm thermal receipt */
+.receipt { width: 80mm; margin: 16px auto; padding: 5mm; background: #fff; font-family: "Courier New", monospace; font-size: 12px; line-height: 1.35; }
+.receipt h1 { font-size: 16px; text-align: center; margin: 0 0 4px; }
+.receipt hr { border: 0; border-top: 1px dashed #000; margin: 6px 0; }
+.receipt .small { font-size: 11px; } .receipt .tiny { font-size: 9px; color: #444; }
+.receipt .big { font-size: 15px; font-weight: bold; }
+.receipt .item { margin-bottom: 3px; }
+
+/* A4 invoice */
+.invoice { width: 210mm; min-height: 297mm; margin: 16px auto; padding: 14mm; background: #fff; font-size: 13px; }
+.invoice h1 { margin: 0 0 4px; font-size: 20px; }
+.invoice h2 { margin: 0 0 8px; font-size: 20px; color: #1d4ed8; text-align: right; }
+.invoice .head { display: flex; justify-content: space-between; gap: 20px; }
+.invoice .meta table { margin-left: auto; font-size: 13px; }
+.invoice .meta td:first-child { font-weight: bold; padding-right: 14px; }
+.invoice .bill { background: #f3f4f6; padding: 10px 12px; margin: 18px 0; border-radius: 4px; }
+.invoice table.items { width: 100%; border-collapse: collapse; }
+.invoice table.items th { background: #1d4ed8; color: #fff; padding: 6px 8px; text-align: left; font-size: 12px; }
+.invoice table.items th.r, .invoice table.items td.r { display: table-cell; text-align: right; }
+.invoice table.items td { padding: 6px 8px; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
+.invoice .foot { display: flex; justify-content: space-between; gap: 20px; margin-top: 16px; }
+.invoice .pay { flex: 1; font-size: 12px; } .invoice .pay div { margin-top: 3px; }
+.invoice table.tot { width: 46%; border-collapse: collapse; }
+.invoice table.tot td { padding: 3px 0; } .invoice table.tot td.r { display: table-cell; text-align: right; }
+.invoice table.tot tr.grand td { font-weight: bold; font-size: 15px; border-top: 2px solid #111; padding-top: 6px; }
+.invoice .verify { display: flex; gap: 14px; align-items: center; margin-top: 24px; border-top: 1px solid #ddd; padding-top: 14px; }
+.invoice .code { font-family: "Courier New", monospace; font-weight: bold; font-size: 17px; margin: 4px 0; }
+.invoice .qr svg { width: 110px; height: 110px; display: block; }
+
+@media print {
+  body { background: #fff; }
+  .noprint { display: none !important; }
+  .receipt, .invoice { margin: 0; box-shadow: none; }
+  .receipt { width: 100%; padding: 2mm; }
+  .invoice { width: auto; min-height: 0; padding: 0; }
+}

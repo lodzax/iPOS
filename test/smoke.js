@@ -1,0 +1,207 @@
+/* End-to-end API smoke test. Boots the server on a throw-away database.  Run: npm test */
+const { spawn } = require('child_process');
+const os = require('os');
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert');
+
+const PORT = 3900 + Math.floor(Math.random() * 90);
+const BASE = `http://127.0.0.1:${PORT}`;
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inv-test-'));
+const srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+  env: { ...process.env, PORT, DATA_DIR: dir, ADMIN_PASSWORD: 'Admin#12345' }, stdio: 'inherit',
+});
+
+let cookie = '';
+async function call(method, url, body, { raw = false } = {}) {
+  const r = await fetch(BASE + url, {
+    method, headers: { 'Content-Type': 'application/json', cookie }, body: body ? JSON.stringify(body) : undefined,
+  });
+  const sc = r.headers.get('set-cookie');
+  if (sc) cookie = sc.split(';')[0];
+  if (raw) return r;
+  const text = await r.text();
+  let data; try { data = JSON.parse(text); } catch { data = text; }
+  return { status: r.status, data };
+}
+const ok = async (m, u, b) => { const r = await call(m, u, b); assert.ok(r.status < 300, `${m} ${u} -> ${r.status} ${JSON.stringify(r.data)}`); return r.data; };
+const fail = async (m, u, b, status) => { const r = await call(m, u, b); assert.strictEqual(r.status, status, `${m} ${u} expected ${status}, got ${r.status} ${JSON.stringify(r.data)}`); return r.data; };
+let n = 0;
+const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
+
+(async () => {
+  for (let i = 0; i < 50; i++) { try { await fetch(BASE + '/api/auth/me'); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
+
+  await fail('GET', '/api/data/products', null, 401); step('API requires authentication');
+  await fail('POST', '/api/auth/login', { username: 'admin', password: 'wrong' }, 401); step('bad password rejected');
+  await ok('POST', '/api/auth/login', { username: 'admin', password: 'Admin#12345' }); step('admin login');
+
+  await ok('PUT', '/api/settings', { business_tin: '2000123456', business_vat: '10012345', zar_rate: '18.5', fiscal_device_serial: 'T-1' }); step('settings saved');
+  const cat = await ok('POST', '/api/categories', { name: 'Test Cat' });
+  const sup = await ok('POST', '/api/suppliers', { name: 'ACME Supply', email: 'a@acme.example' });
+  await fail('POST', '/api/suppliers', { name: 'Bad', email: 'nope' }, 400); step('validation works');
+  const mk = (i, price, vat, stock) => ok('POST', '/api/products', { sku: `T${i}`, barcode: `99900${i}`, name: `Test Product ${i}`, category_id: cat.id, supplier_id: sup.id, cost: price / 2, price, tax_rate: vat, reorder_level: 5, opening_stock: stock });
+  const p1 = await mk(1, 10, 15, 20); const p2 = await mk(2, 3.5, 0, 3);
+  for (let i = 3; i <= 30; i++) await mk(i, 1 + i, 15, 10);
+  await fail('POST', '/api/products', { sku: 'T1', name: 'dup', price: 1 }, 409); step('duplicate SKU rejected');
+
+  // tables: pagination / search / filter / sort
+  let d = await ok('GET', '/api/data/products?limit=10&page=2');
+  assert.strictEqual(d.rows.length, 10); assert.strictEqual(d.total, 30); assert.strictEqual(d.pages, 3); step('pagination');
+  d = await ok('GET', '/api/data/products?q=product%2012'); assert.ok(d.rows.length >= 1 && d.rows.every((r) => /12/.test(r.name))); step('live search');
+  d = await ok('GET', '/api/data/products?status=low'); assert.deepStrictEqual(d.rows.map((r) => r.sku), ['T2']); step('status filter');
+  d = await ok('GET', "/api/data/products?q=%25"); assert.strictEqual(d.total, 0); step('LIKE wildcards escaped');
+  d = await ok('GET', '/api/data/products?sort=price&dir=desc&limit=3'); assert.ok(d.rows[0].price >= d.rows[1].price); step('sorting');
+  await fail('GET', '/api/data/products?sort=1;drop%20table%20products', null, 200); step('sort injection ignored');
+
+  // POS sessions
+  await fail('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_usd', amount: 10 }] }, 409); step('sale refused without an open session');
+  assert.strictEqual(await ok('GET', '/api/session/current'), null);
+  const sess = await ok('POST', '/api/session/open', { float_usd: 50, float_zar: 500 });
+  await fail('POST', '/api/session/open', {}, 409); step('session opened; second open refused');
+
+  // POS: mixed payment sale
+  const sale = await ok('POST', '/api/sales', {
+    items: [{ product_id: p1.id, qty: 2 }, { product_id: p2.id, qty: 1 }], discount: 1,
+    payments: [{ method: 'ecocash', amount: 10, phone: '0771234567', reference: 'EC123' }, { method: 'cash_zar', amount: 250 }],
+  });
+  assert.strictEqual(sale.total, 22.5); // 20 + 3.5 - 1
+  assert.ok(sale.change_usd > 0); step(`mixed ecocash + ZAR cash sale (change $${sale.change_usd})`);
+  const full = await ok('GET', `/api/sales/${sale.id}`);
+  assert.strictEqual(full.tax, 2.5); // only the 15% line carries VAT; discount shared pro-rata
+  assert.strictEqual((await ok('GET', `/api/data/products?q=T1&limit=1`)).rows[0].stock, 18); step('stock decremented');
+  await fail('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_usd', amount: 5 }] }, 400); step('short payment rejected');
+  await fail('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'innbucks', amount: 20, phone: '0712345678', reference: 'X' }] }, 400); step('mobile money overpayment rejected');
+  await fail('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'onemoney', amount: 10 }] }, 400); step('mobile money requires phone + reference');
+  await fail('POST', '/api/sales', { items: [{ product_id: p2.id, qty: 50 }], payments: [{ method: 'cash_usd', amount: 500 }] }, 400); step('insufficient stock rejected');
+  for (const m of ['onemoney', 'innbucks']) await ok('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: m, amount: 10, phone: '+263771234567', reference: 'R' + m }] });
+  await ok('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_usd', amount: 10 }] }); step('onemoney / innbucks / cash USD sales');
+
+  // receipts & invoices
+  for (const f of ['receipt.pdf']) { const r = await call('GET', `/api/sales/${sale.id}/${f}`, null, { raw: true }); assert.strictEqual((await r.arrayBuffer()).byteLength > 500, true); assert.match(r.headers.get('content-type'), /pdf/); }
+  const rh = await call('GET', `/api/sales/${sale.id}/receipt.html?print=1`); assert.match(rh.data, /SALES RECEIPT/); step('receipt PDF + printable HTML');
+  await fail('GET', `/api/sales/${sale.id}/invoice.pdf`, null, 404);
+  const inv = await ok('POST', `/api/sales/${sale.id}/invoice`, { buyer_name: 'Buyer Ltd', buyer_tin: '2000999888' });
+  assert.match(inv.number, /^FT-\d{6}$/); assert.match(inv.verification_code, /^[0-9A-F]{4}(-[0-9A-F]{4}){3}$/);
+  const inv2 = await ok('POST', `/api/sales/${sale.id}/invoice`, {}); assert.strictEqual(inv2.number, inv.number); step('fiscal invoice issued once (idempotent)');
+  const ip = await call('GET', `/api/sales/${sale.id}/invoice.pdf`, null, { raw: true }); assert.strictEqual(Buffer.from(await ip.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
+  const ih = await call('GET', `/api/sales/${sale.id}/invoice.html`); assert.match(ih.data, /FISCAL TAX INVOICE/); assert.match(ih.data, /<svg/); step('invoice PDF + HTML with QR');
+  await fail('POST', `/api/sales/${sale.id}/void`, { reason: 'x' }, 400); step('invoiced sale cannot be voided');
+
+  // void a non-invoiced sale restores stock
+  const s2 = await ok('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 5 }], payments: [{ method: 'cash_usd', amount: 50 }] });
+  const before = (await ok('GET', '/api/data/products?q=T1&limit=1')).rows[0].stock;
+  await ok('POST', `/api/sales/${s2.id}/void`, { reason: 'test' });
+  assert.strictEqual((await ok('GET', '/api/data/products?q=T1&limit=1')).rows[0].stock, before + 5); step('void restores stock');
+
+  // stock adjust + purchase order
+  await ok('POST', '/api/stock/adjust', { product_id: p2.id, mode: 'add', qty: 10, reason: 'Recount' });
+  await fail('POST', '/api/stock/adjust', { product_id: p2.id, mode: 'remove', qty: 1000, reason: 'x' }, 400); step('stock adjustments');
+  const po = await ok('POST', '/api/purchases', { supplier_id: sup.id, status: 'ordered', items: [{ product_id: p2.id, qty: 10, cost: 2 }] });
+  const stockBefore = (await ok('GET', '/api/data/products?q=T2&limit=1')).rows[0].stock;
+  const rec = await ok('POST', `/api/purchases/${po.id}/receive`, { items: [{ id: po.items[0].id, qty: 4 }] });
+  assert.strictEqual(rec.status, 'partial');
+  const rec2 = await ok('POST', `/api/purchases/${po.id}/receive`, {}); assert.strictEqual(rec2.status, 'received');
+  assert.strictEqual((await ok('GET', '/api/data/products?q=T2&limit=1')).rows[0].stock, stockBefore + 10); step('purchase order partial + full receive');
+  const grn1 = rec.receipt; assert.match(grn1.number, /^GRN-\d{6}$/); assert.strictEqual(grn1.items[0].qty, 4); step('partial receipt creates a GRN');
+  const po2 = await ok('POST', '/api/purchases', { supplier_id: sup.id, status: 'ordered', expected_date: '2026-12-01', items: [{ product_id: p2.id, qty: 10, cost: 2 }] });
+  assert.strictEqual(po2.expected_date, '2026-12-01');
+  await fail('POST', `/api/purchases/${po2.id}/receive`, { items: [{ po_item_id: po2.items[0].id, qty: 11 }] }, 400); step('over-receiving a PO line is refused');
+  const r2 = await ok('POST', `/api/purchases/${po2.id}/receive`, { supplier_ref: 'INV-778', items: [{ po_item_id: po2.items[0].id, qty: 6, cost: 2.5 }] });
+  assert.strictEqual(r2.status, 'partial'); assert.strictEqual(r2.receipt.supplier_ref, 'INV-778');
+  assert.strictEqual((await ok('GET', '/api/data/products?q=T2&limit=1')).rows[0].cost, 2.5); step('receipt cost override updates product cost');
+  const closed = await ok('POST', `/api/purchases/${po2.id}/close`); assert.strictEqual(closed.status, 'received'); assert.strictEqual(closed.short_closed, 1);
+  await fail('POST', `/api/purchases/${po2.id}/close`, {}, 400); step('partially received PO can be closed short');
+  const direct = await ok('POST', '/api/receipts', { supplier_id: sup.id, supplier_ref: 'DN-1', items: [{ product_id: p1.id, qty: 5, cost: 4 }] });
+  assert.strictEqual(direct.po_id, null); assert.strictEqual(direct.total, 20);
+  await fail('POST', '/api/receipts', { supplier_id: sup.id, items: [{ product_id: p1.id, qty: 5 }] }, 400); step('direct receipt without a PO (cost required)');
+  const gp = await call('GET', `/api/receipts/${direct.id}/pdf`, null, { raw: true }); assert.strictEqual(Buffer.from(await gp.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
+  const rd = await ok('GET', '/api/data/receipts?source=direct'); assert.strictEqual(rd.total, 1); step('GRN PDF + receipts table filters');
+  await ok('POST', '/api/stock/adjust', { product_id: p1.id, mode: 'set', qty: 1, reason: 'test low' });
+  const sg = await ok('GET', '/api/purchases/suggest'); assert.ok(sg.length >= 1 && sg[0].items.some((i) => i.sku === 'T1' && i.qty >= 9)); step('low-stock order suggestions');
+  await ok('POST', '/api/stock/adjust', { product_id: p1.id, mode: 'set', qty: 18, reason: 'restore' });
+  const pp = await call('GET', `/api/purchases/${po.id}/pdf`, null, { raw: true }); assert.strictEqual(Buffer.from(await pp.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
+
+  // every dataset exports to PDF
+  const reports = await ok('GET', '/api/reports');
+  for (const r of reports) {
+    const res = await call('GET', `/api/data/${r.key}/pdf?q=a`, null, { raw: true });
+    const buf = Buffer.from(await res.arrayBuffer());
+    assert.strictEqual(res.status, 200, r.key); assert.strictEqual(buf.subarray(0, 4).toString(), '%PDF', r.key);
+    const j = await ok('GET', `/api/data/${r.key}?limit=5`); assert.ok(Array.isArray(j.rows));
+  }
+  step(`${reports.length} datasets: JSON table + PDF export`);
+
+  // close session -> Z report
+  const live = await ok('GET', '/api/session/current');
+  assert.ok(live.live.sales >= 3 && live.remaining_sec > 86000 - 120); // 24h window
+  await fail('POST', `/api/session/${sess.id}/close`, {}, 400); step('closing requires a cash count');
+  const z = await ok('POST', `/api/session/${sess.id}/close`, { counted_usd: live.live.cash.expected_usd - 1, counted_zar: live.live.cash.expected_zar, notes: 'test' });
+  assert.match(z.z_number, /^Z-\d{6}$/); assert.strictEqual(z.cash.variance_usd, -1); assert.strictEqual(z.cash.variance_zar, 0);
+  assert.ok(z.payments.find((p) => p.method === 'ecocash')); assert.ok(z.vat.length >= 1); step(`Z report generated (${z.z_number}) with cash variance`);
+  const zp = await call('GET', `/api/session/${sess.id}/z.pdf`, null, { raw: true }); assert.strictEqual(Buffer.from(await zp.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
+  assert.match((await call('GET', `/api/session/${sess.id}/z.html`)).data, /Z REPORT/); step('Z report PDF + printable HTML');
+  await fail('POST', `/api/sales`, { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_usd', amount: 10 }] }, 409);
+  await fail('POST', `/api/session/${sess.id}/close`, {}, 400); step('closed session accepts no more sales or closes');
+  const sd = await ok('GET', '/api/data/sessions'); assert.strictEqual(sd.rows[0].status, 'closed'); assert.strictEqual(sd.rows[0].variance_usd, -1);
+
+  // 24h auto-close: backdate an open session directly in the database
+  const sess2 = await ok('POST', '/api/session/open', { float_usd: 10 });
+  const Database = require('better-sqlite3');
+  const raw = new Database(path.join(dir, 'inventory.db'));
+  raw.prepare("UPDATE pos_sessions SET opened_at = datetime('now','localtime','-25 hours') WHERE id = ?").run(sess2.id);
+  raw.close();
+  assert.strictEqual(await ok('GET', '/api/session/current'), null);
+  const zr = await ok('GET', `/api/session/${sess2.id}/report`);
+  assert.strictEqual(zr.kind, 'Z'); assert.strictEqual(zr.close_reason, 'auto'); assert.strictEqual(zr.cash.counted_usd, null); assert.ok(zr.z_number);
+  step('session older than 24h auto-closes and produces a Z report');
+  await ok('POST', '/api/session/open', { float_usd: 0 });
+
+  // roles
+  await ok('POST', '/api/users', { username: 'till1', full_name: 'Till One', role: 'cashier', password: 'Cashier#123' });
+  await ok('POST', '/api/auth/logout'); cookie = '';
+  await ok('POST', '/api/auth/login', { username: 'till1', password: 'Cashier#123' });
+  await ok('POST', '/api/session/open', { float_usd: 20 });
+  await fail('GET', '/api/data/suppliers', null, 403); await fail('GET', '/api/data/stock_valuation', null, 403);
+  await fail('POST', '/api/products', { sku: 'Z', name: 'Z', price: 1 }, 403); await fail('GET', '/api/users/1', null, 403);
+  await fail('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 10 }], discount: 30, payments: [{ method: 'cash_usd', amount: 200 }] }, 403); step('cashier role restrictions + discount cap');
+  d = await ok('GET', '/api/data/sales'); assert.strictEqual(d.total, 0); step("cashier sees only own sales");
+
+  // permissions management
+  const login = async (u, pw) => { await ok('POST', '/api/auth/logout'); cookie = ''; return ok('POST', '/api/auth/login', { username: u, password: pw }); };
+  const me = await ok('GET', '/api/auth/me'); assert.ok(me.permissions.includes('pos.sell') && !me.permissions.includes('stock.adjust'));
+  await fail('GET', '/api/permissions', null, 403); await fail('PUT', '/api/permissions/roles/cashier', { permissions: [] }, 403); step('cashier cannot manage permissions; /me lists permissions');
+  await login('admin', 'Admin#12345');
+  const cat2 = await ok('GET', '/api/permissions');
+  assert.ok(cat2.catalogue.length > 20 && cat2.roles.cashier.includes('pos.sell') && cat2.roles.manager.includes('sales.void')); step('permission catalogue + role defaults served');
+  const users = (await ok('GET', '/api/data/users')).rows; const till = users.find((u) => u.username === 'till1');
+  await ok('PUT', '/api/permissions/roles/cashier', { permissions: [...cat2.roles.cashier, 'stock.adjust', 'users.manage'] });
+  await login('till1', 'Cashier#123');
+  await ok('POST', '/api/stock/adjust', { product_id: p2.id, mode: 'add', qty: 1, reason: 'granted via role' });
+  await fail('GET', '/api/data/users', null, 403); step('role permission granted to every cashier (locked admin permissions ignored)');
+  await login('admin', 'Admin#12345');
+  await ok('PUT', `/api/users/${till.id}/permissions`, { overrides: { 'pos.sell': 'deny', 'stock.adjust': 'deny' } });
+  await login('till1', 'Cashier#123');
+  await fail('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_usd', amount: 50 }] }, 403);
+  await fail('POST', '/api/stock/adjust', { product_id: p2.id, mode: 'add', qty: 1, reason: 'x' }, 403);
+  await fail('GET', '/api/session/current', null, 403); step('per-user deny overrides the role');
+  await login('admin', 'Admin#12345');
+  const up = await ok('GET', `/api/users/${till.id}/permissions`); assert.strictEqual(up.overrides['pos.sell'], 0);
+  await ok('PUT', `/api/users/${till.id}/permissions`, { overrides: { 'sales.void': 'grant' } });
+  await login('till1', 'Cashier#123');
+  const sale3 = (await ok('GET', '/api/data/sales')).rows; assert.ok(sale3.length >= 0);
+  await fail('POST', '/api/sales/1/void', { reason: 'x' }, 400); // allowed through the permission gate, rejected by business rules
+  step('per-user grant lets a cashier reach a manager action');
+  await login('admin', 'Admin#12345');
+  await ok('POST', '/api/users', { username: 'mgr1', full_name: 'Mgr One', role: 'manager', password: 'Manager#123' });
+  await ok('PUT', '/api/permissions/roles/manager', { permissions: cat2.roles.manager.filter((p) => p !== 'sales.void' && p !== 'products.manage') });
+  await login('mgr1', 'Manager#123');
+  await fail('POST', '/api/sales/1/void', { reason: 'x' }, 403); await fail('POST', '/api/products', { sku: 'Q', name: 'Q', price: 1 }, 403);
+  const lim = await ok('GET', '/api/data/products?limit=1'); assert.ok(lim.rows.length === 1); step('manager role can be restricted');
+  await login('admin', 'Admin#12345');
+  const adm = (await ok('GET', '/api/data/users')).rows.find((u) => u.username === 'admin');
+  await fail('PUT', `/api/users/${adm.id}/permissions`, { overrides: { 'pos.sell': 'deny' } }, 400); step('administrators cannot be restricted');
+
+  console.log(`\nAll ${n} checks passed.`);
+})().then(() => { srv.kill(); fs.rmSync(dir, { recursive: true, force: true }); process.exit(0); })
+  .catch((e) => { console.error('\nFAILED:', e.message); srv.kill(); fs.rmSync(dir, { recursive: true, force: true }); process.exit(1); });

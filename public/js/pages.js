@@ -1,0 +1,719 @@
+'use strict';
+/* Page definitions (everything except the POS screen). */
+
+const PAGES = {};
+
+const STATUS = {
+  product: [{ value: 'ok', label: 'In stock' }, { value: 'low', label: 'Low stock' }, { value: 'out', label: 'Out of stock' }],
+  sale: [{ value: 'completed', label: 'Completed' }, { value: 'voided', label: 'Voided' }],
+  po: ['draft', 'ordered', 'partial', 'received', 'cancelled'].map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })),
+  move: ['opening', 'purchase', 'sale', 'void', 'adjustment'].map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })),
+  method: Object.entries(METHODS).map(([value, m]) => ({ value, label: m.label })),
+  active: [{ value: '1', label: 'Active' }, { value: '0', label: 'Inactive' }],
+};
+const catFilter = () => ({ param: 'category_id', label: 'Category', load: async () => opts(await lookup('categories')) });
+const supFilter = () => ({ param: 'supplier_id', label: 'Supplier', load: async () => opts(await lookup('suppliers')) });
+const dateFilters = () => [{ param: 'from', label: 'From', type: 'date' }, { param: 'to', label: 'To', type: 'date' }];
+
+function section(view, html) { view.innerHTML = `<div class="card">${html}</div>`; return view.firstElementChild; }
+
+function typeahead({ placeholder, fetch, render, onPick, clear = true }) {
+  const wrap = document.createElement('div');
+  wrap.className = 'typeahead';
+  wrap.innerHTML = `<input type="search" placeholder="${esc(placeholder)}" autocomplete="off" data-nofocus><div class="menu" hidden></div>`;
+  const input = $('input', wrap), menu = $('.menu', wrap);
+  let items = [], seq = 0;
+  const run = debounce(async () => {
+    const my = ++seq;
+    const list = await fetch(input.value.trim()).catch(() => []);
+    if (my !== seq) return;
+    items = list;
+    menu.innerHTML = list.length ? list.map((it, i) => `<button type="button" data-i="${i}">${render(it)}</button>`).join('') : '<div class="muted" style="padding:8px 12px">No matches</div>';
+    menu.hidden = false;
+  }, 200);
+  input.addEventListener('input', run);
+  input.addEventListener('focus', run);
+  menu.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-i]');
+    if (!b) return;
+    const it = items[Number(b.dataset.i)];
+    menu.hidden = true;
+    input.value = clear ? '' : input.value;
+    onPick(it);
+  });
+  document.addEventListener('click', (e) => { if (!wrap.contains(e.target)) menu.hidden = true; });
+  return { el: wrap, input };
+}
+
+/* ---------- shared sale helpers (used by Sales page and POS) ---------- */
+function openDocAsync(makePath) {
+  const w = window.open('', '_blank'); // opened synchronously so popup blockers allow it
+  return Promise.resolve().then(makePath).then((p) => { if (w) w.location = '/api' + p; else openDoc(p); }, (e) => { if (w) w.close(); throw e; });
+}
+
+function invoiceFlow(saleId) {
+  return api.get('/sales/' + saleId).then((s) => {
+    if (s.invoice) return openDocAsync(() => `/sales/${saleId}/invoice.html?print=1`);
+    return formModal({
+      title: 'Issue Fiscal Tax Invoice', submitLabel: 'Issue & print',
+      fields: [
+        { name: 'buyer_name', label: 'Buyer name', full: true }, { name: 'buyer_tin', label: 'Buyer TIN' }, { name: 'buyer_vat', label: 'Buyer VAT number' },
+        { name: 'buyer_address', label: 'Buyer address', type: 'textarea', full: true },
+      ],
+      values: { buyer_name: s.customer_name, buyer_tin: s.customer_tin, buyer_vat: s.customer_vat, buyer_address: s.customer_address },
+      onSubmit: (v) => openDocAsync(async () => { await api.post(`/sales/${saleId}/invoice`, v); return `/sales/${saleId}/invoice.html?print=1`; }),
+    });
+  }).catch(fail);
+}
+
+async function showSale(saleId, onChange) {
+  let s;
+  try { s = await api.get('/sales/' + saleId); } catch (e) { return fail(e); }
+  const body = `
+    <dl class="kv">
+      <dt>Sale #</dt><dd><b>${esc(s.number)}</b> <span class="badge ${s.status}">${s.status}</span></dd>
+      <dt>Date</dt><dd>${esc(s.created_at)}</dd><dt>Cashier</dt><dd>${esc(s.cashier)}</dd>
+      <dt>Customer</dt><dd>${esc(s.customer_name || 'Walk-in')}</dd>
+      ${s.invoice ? `<dt>Fiscal invoice</dt><dd><b>${esc(s.invoice.number)}</b> &nbsp;<span class="muted">${esc(s.invoice.verification_code)}</span></dd>` : ''}
+      ${s.status === 'voided' ? `<dt>Void reason</dt><dd>${esc(s.void_reason)}</dd>` : ''}
+    </dl>
+    <div class="table-wrap" style="margin:14px 0"><table class="dt"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Disc.</th><th class="num">VAT</th><th class="num">Total</th></tr></thead><tbody>
+      ${s.items.map((i) => `<tr><td>${esc(i.name)}<div class="muted small">${esc(i.sku)}</div></td><td class="num">${fmt.num(i.qty)}</td><td class="num">${fmt.money(i.price)}</td><td class="num">${fmt.money(i.discount)}</td><td class="num">${fmt.money(i.tax)}</td><td class="num">${fmt.money(i.total)}</td></tr>`).join('')}
+    </tbody></table></div>
+    <div class="grid halves">
+      <div><h3>Payments</h3>${s.payments.map((p) => `<div class="list-row"><span>${esc(METHODS[p.method].label)}${p.reference ? ` <span class="muted small">${esc(p.reference)}</span>` : ''}${p.phone ? ` <span class="muted small">${esc(p.phone)}</span>` : ''}</span><b>${p.currency === 'ZAR' ? fmt.zar(p.tendered) : fmt.money(p.tendered)}</b></div>`).join('')}
+        ${s.change_usd > 0 ? `<div class="list-row"><span>Change given</span><b>${fmt.money(s.change_usd)}</b></div>` : ''}</div>
+      <div><div class="list-row"><span>Subtotal</span><b>${fmt.money(s.subtotal)}</b></div><div class="list-row"><span>Discount</span><b>-${fmt.money(s.discount)}</b></div>
+        <div class="list-row"><span>VAT included</span><b>${fmt.money(s.tax)}</b></div><div class="list-row"><span>Total (USD)</span><b>${fmt.money(s.total)}</b></div>
+        <div class="list-row"><span>Total (ZAR @ ${fmt.num(s.zar_rate)})</span><b>${fmt.zar(s.total * s.zar_rate)}</b></div></div>
+    </div>`;
+  const m = modal({ title: `Sale ${s.number}`, size: 'mid', body, footer: '' });
+  m.foot.innerHTML = `<button class="btn" data-r>🖨 Print receipt</button><button class="btn" data-rp>Receipt PDF</button>
+    ${s.invoice || has('sales.invoice') ? `<button class="btn" data-i>${s.invoice ? '🖨 Print tax invoice' : 'Issue fiscal tax invoice'}</button>` : ''}${s.invoice ? '<button class="btn" data-ip>Invoice PDF</button>' : ''}
+    ${s.status === 'completed' && !s.invoice && has('sales.void') ? '<button class="btn danger" data-v>Void sale</button>' : ''}`;
+  const on = (sel, fn) => { const b = $(sel, m.foot); if (b) b.onclick = fn; };
+  on('[data-r]', () => openDoc(`/sales/${saleId}/receipt.html?print=1`));
+  on('[data-rp]', () => openDoc(`/sales/${saleId}/receipt.pdf`));
+  on('[data-i]', () => { if (s.status === 'voided') return toast('Cannot invoice a voided sale', 'error'); invoiceFlow(saleId).then(() => onChange && onChange()); });
+  on('[data-ip]', () => openDoc(`/sales/${saleId}/invoice.pdf`));
+  on('[data-v]', () => {
+    m.close();
+    formModal({
+      title: `Void sale ${s.number}`, submitLabel: 'Void sale', fields: [{ name: 'reason', label: 'Reason', required: true, full: true }],
+      onSubmit: async (v) => { await api.post(`/sales/${saleId}/void`, v); toast('Sale voided and stock restored', 'ok'); if (onChange) onChange(); },
+    });
+  });
+}
+
+/* ---------- POS sessions / Z reports ---------- */
+async function closeSessionForm(sessionId, after) {
+  let r;
+  try { r = await api.get(`/session/${sessionId}/report`); } catch (e) { return fail(e); }
+  const c = r.cash;
+  const body = `<dl class="kv" style="margin-bottom:14px"><dt>Cashier</dt><dd>${esc(r.cashier)}</dd><dt>Opened</dt><dd>${esc(r.opened_at)}</dd>
+    <dt>Sales</dt><dd>${r.sales} completed${r.voided ? `, ${r.voided} voided` : ''}</dd><dt>Net takings</dt><dd><b>${fmt.money(r.total)}</b></dd>
+    ${r.payments.map((p) => `<dt>${esc(METHODS[p.method].label)}</dt><dd>${p.currency === 'ZAR' ? fmt.zar(p.tendered) : fmt.money(p.tendered)}</dd>`).join('')}
+    <dt>Expected cash USD</dt><dd><b>${fmt.money(c.expected_usd)}</b> <span class="muted small">float + cash − change</span></dd><dt>Expected cash ZAR</dt><dd><b>${fmt.zar(c.expected_zar)}</b></dd></dl>
+    <p class="muted small">Count the cash in the drawer and enter it below. Mobile money is not part of the cash count. Closing generates the Z report and cannot be undone.</p>`;
+  formModal({
+    title: 'Close session & end-of-day', submitLabel: 'Close session & print Z report', size: 'mid',
+    fields: [
+      { name: 'counted_usd', label: 'Counted cash — USD', type: 'number', step: '0.01', min: 0, required: true }, { name: 'counted_zar', label: 'Counted cash — ZAR', type: 'number', step: '0.01', min: 0, required: true },
+      { name: 'notes', label: 'Notes (optional)', full: true },
+    ],
+    onSubmit: (v) => openDocAsync(async () => { await api.post(`/session/${sessionId}/close`, v); return `/session/${sessionId}/z.html?print=1`; }).then(() => { toast('Session closed — Z report generated', 'ok'); if (after) after(); }),
+  }).body.insertAdjacentHTML('afterbegin', body);
+}
+
+PAGES.zreports = {
+  title: 'Z Reports', icon: 'Z', perm: 'sessions.view', group: 'Sales',
+  render(view) {
+    const el = section(view, '<div class="card-head"><h2>POS sessions &amp; Z reports</h2></div><div id="t"></div>');
+    const t = new DataTable($('#t', el), {
+      dataset: 'sessions', searchPlaceholder: 'Search Z number or cashier…',
+      filters: [{ param: 'status', label: 'Status', options: [{ value: 'open', label: 'Open' }, { value: 'closed', label: 'Closed' }] },
+        { param: 'close_reason', label: 'Closed', options: [{ value: 'manual', label: 'Manually' }, { value: 'auto', label: 'Automatically (24h)' }] }, ...dateFilters()],
+      cell: {
+        z_number: (v, r) => (v ? `<b>${esc(v)}</b>` : '<span class="muted">open</span>'),
+        close_reason: (v) => (v ? `<span class="badge ${v === 'auto' ? 'low' : 'ok'}">${v === 'auto' ? 'auto' : 'manual'}</span>` : '<span class="muted">—</span>'),
+        variance_usd: (v) => (v === null || v === undefined ? '<span class="muted">n/a</span>' : `<span style="color:var(--${v < 0 ? 'bad' : v > 0 ? 'warn' : 'ok'})">${v > 0 ? '+' : ''}${fmt.money(v)}</span>`),
+        variance_zar: (v) => (v === null || v === undefined ? '<span class="muted">n/a</span>' : `<span style="color:var(--${v < 0 ? 'bad' : v > 0 ? 'warn' : 'ok'})">${v > 0 ? '+' : ''}${fmt.zar(v)}</span>`),
+      },
+      actions: (r) => (r.status === 'closed' ? btn('print', '🖨 Z report') + btn('pdf', 'PDF')
+        : btn('print', '🖨 X report') + (r.user_id === session.user.id || has('sessions.close_others') ? btn('close', 'Close', 'danger') : '')),
+      onAction: (act, r) => {
+        if (act === 'print') return openDoc(`/session/${r.id}/z.html?print=1`);
+        if (act === 'pdf') return openDoc(`/session/${r.id}/z.pdf`);
+        if (act === 'close') return closeSessionForm(r.id, () => t.reload());
+      },
+    });
+  },
+};
+
+/* ---------- Dashboard ---------- */
+PAGES.dashboard = {
+  title: 'Dashboard', icon: '◧',
+  async render(view) {
+    const d = await api.get('/dashboard');
+    const mgr = d.stock_value !== undefined;
+    const max = Math.max(...d.daily.map((x) => x.total), 1);
+    const mTotal = d.methods.reduce((a, m) => a + m.total, 0) || 1;
+    view.innerHTML = `
+      <div class="grid kpis">
+        <div class="card kpi"><div class="label">Sales today</div><div class="value">${fmt.money(d.today.total)}</div><div class="sub">${d.today.n} transactions · ${fmt.zar(d.today.total * d.zar_rate)}</div></div>
+        <div class="card kpi"><div class="label">Sales this month</div><div class="value">${fmt.money(d.month.total)}</div><div class="sub">${d.month.n} transactions</div></div>
+        ${mgr ? `<div class="card kpi"><div class="label">Profit this month</div><div class="value">${fmt.money(d.month_profit)}</div><div class="sub">excl. VAT</div></div>
+        <div class="card kpi"><div class="label">Stock value (cost)</div><div class="value">${fmt.money(d.stock_value)}</div><div class="sub">retail ${fmt.money(d.retail_value)}</div></div>` : ''}
+        <div class="card kpi"><div class="label">Low / out of stock</div><div class="value" style="color:${d.low_stock ? 'var(--bad)' : 'inherit'}">${d.low_stock}</div><div class="sub">${d.products} active products</div></div>
+        <div class="card kpi"><div class="label">Customers</div><div class="value">${d.customers}</div><div class="sub">1 USD = R ${fmt.num(d.zar_rate)}</div></div>
+      </div>
+      <div class="grid two" style="margin-bottom:16px">
+        <div class="card"><div class="card-head"><h2>Sales — last 14 days</h2></div>
+          <div class="bars">${d.daily.map((x) => `<div class="bar" title="${x.day}: ${fmt.money(x.total)}"><i style="height:${Math.max((x.total / max) * 100, 1)}%"></i><span>${x.day.slice(8)}</span></div>`).join('')}</div></div>
+        <div class="card"><div class="card-head"><h2>Payment methods (month)</h2></div>
+          ${d.methods.length ? d.methods.map((m) => `<div style="margin-bottom:10px"><div class="list-row" style="border:0;padding:0"><span>${esc(METHODS[m.method].label)}</span><b>${fmt.money(m.total)}</b></div><div class="meter"><i style="width:${(m.total / mTotal) * 100}%"></i></div></div>`).join('') : '<p class="muted">No sales yet this month.</p>'}</div>
+      </div>
+      <div class="grid halves">
+        <div class="card"><div class="card-head"><h2>Top products (30 days)</h2></div>
+          ${d.top.length ? d.top.map((t) => `<div class="list-row"><span>${esc(t.name)} <span class="muted small">× ${fmt.num(t.qty)}</span></span><b>${fmt.money(t.revenue)}</b></div>`).join('') : '<p class="muted">No sales yet.</p>'}</div>
+        <div class="card"><div class="card-head"><h2>Recent sales</h2><a href="#/sales" class="small">View all</a></div>
+          ${d.recent.length ? d.recent.map((r) => `<div class="list-row"><span><a href="#" data-sale="${r.id}">${esc(r.number)}</a> <span class="muted small">${esc(fmt.dt(r.created_at))} · ${esc(r.customer)}</span></span><b>${fmt.money(r.total)} <span class="badge ${r.status}">${r.status}</span></b></div>`).join('') : '<p class="muted">No sales yet.</p>'}</div>
+      </div>`;
+    view.addEventListener('click', (e) => { const a = e.target.closest('[data-sale]'); if (a) { e.preventDefault(); showSale(a.dataset.sale); } });
+  },
+};
+
+/* ---------- Products ---------- */
+async function productForm(id) {
+  const [cats, sups] = await Promise.all([lookup('categories', true), lookup('suppliers', true)]);
+  const p = id ? await api.get('/products/' + id) : { tax_rate: session.settings.vat_rate || 15, active: 1, unit: 'each' };
+  formModal({
+    title: id ? 'Edit product' : 'New product', size: 'mid', values: p,
+    fields: [
+      { name: 'sku', label: 'SKU', required: true }, { name: 'barcode', label: 'Barcode' },
+      { name: 'name', label: 'Product name', required: true, full: true }, { name: 'description', label: 'Description', type: 'textarea', full: true, rows: 2 },
+      { name: 'category_id', label: 'Category', type: 'select', options: opts(cats) }, { name: 'supplier_id', label: 'Supplier', type: 'select', options: opts(sups) },
+      { name: 'cost', label: 'Cost price (USD)', type: 'number', step: '0.01', min: 0, default: 0 }, { name: 'price', label: 'Selling price (USD, VAT incl.)', type: 'number', step: '0.01', min: 0, required: true },
+      { name: 'tax_rate', label: 'VAT rate %', type: 'number', step: '0.01', min: 0, max: 100, help: '0 for zero-rated / exempt items' }, { name: 'unit', label: 'Unit' },
+      { name: 'reorder_level', label: 'Reorder level', type: 'number', step: '0.001', min: 0, default: 0 },
+      ...(id ? [] : [{ name: 'opening_stock', label: 'Opening stock', type: 'number', step: '0.001', min: 0 }]),
+      { name: 'active', label: 'Active (available for sale)', type: 'checkbox', full: true },
+    ],
+    onSubmit: async (v) => { await (id ? api.put('/products/' + id, v) : api.post('/products', v)); toast('Product saved', 'ok'); },
+  });
+}
+
+PAGES.products = {
+  title: 'Products', icon: '▤', perm: 'products.view', group: 'Inventory',
+  render(view) {
+    const el = section(view, '<div class="card-head"><h2>Products</h2><div id="addWrap"></div></div><div id="t"></div>');
+    if (has('products.manage')) $('#addWrap', el).innerHTML = '<button class="btn primary" id="add">+ New product</button>';
+    const t = new DataTable($('#t', el), {
+      dataset: 'products', searchPlaceholder: 'Search SKU, barcode, name, category…',
+      filters: [catFilter(), supFilter(), { param: 'status', label: 'Stock', options: STATUS.product }, { param: 'active', label: 'State', options: STATUS.active }],
+      cell: {
+        name: (v, r) => `<b>${esc(v)}</b>${r.barcode ? `<div class="muted small">${esc(r.barcode)}</div>` : ''}${r.active ? '' : ' <span class="badge inactive">inactive</span>'}`,
+        status: (v) => `<span class="badge ${v}">${{ ok: 'In stock', low: 'Low', out: 'Out' }[v]}</span>`,
+        stock: (v, r) => `${fmt.num(v)} <span class="muted small">${esc(r.unit)}</span>`,
+      },
+      actions: (r) => btn('history', 'History') + (has('stock.adjust') ? btn('adjust', 'Adjust') : '') + (has('products.manage') ? btn('edit', 'Edit') + btn('del', 'Delete', 'danger') : ''),
+      onAction: async (act, r) => {
+        if (act === 'edit') return productForm(r.id).then(() => watchClose(t));
+        if (act === 'adjust') return adjustForm(r, t);
+        if (act === 'history') return productHistory(r);
+        if (act === 'del' && await confirmDialog({ title: 'Delete product', message: `Delete "${r.name}"? Products with history are deactivated instead.`, confirmLabel: 'Delete', danger: true })) {
+          const res = await api.del('/products/' + r.id).catch(fail);
+          if (res) { toast(res.deactivated ? 'Product has history; it was deactivated' : 'Product deleted', 'ok'); t.reload(); }
+        }
+      },
+    });
+    const add = $('#add', el);
+    if (add) add.onclick = () => productForm().then(() => watchClose(t));
+  },
+};
+// reload a table when the topmost modal closes
+function watchClose(table) {
+  const root = $('#modalRoot');
+  const obs = new MutationObserver(() => { if (!root.children.length) { obs.disconnect(); table.reload(); } });
+  obs.observe(root, { childList: true });
+}
+
+function adjustForm(p, table) {
+  formModal({
+    title: `Adjust stock — ${p.name}`, submitLabel: 'Apply',
+    values: { mode: 'add' },
+    fields: [
+      { name: 'mode', label: `Current stock: ${fmt.num(p.stock)} ${p.unit}`, type: 'select', required: true, full: true,
+        options: [{ value: 'add', label: 'Add to stock' }, { value: 'remove', label: 'Remove from stock' }, { value: 'set', label: 'Set to counted quantity' }] },
+      { name: 'qty', label: 'Quantity', type: 'number', step: '0.001', min: 0, required: true }, { name: 'reason', label: 'Reason', required: true, placeholder: 'e.g. Stock take, damaged goods' },
+    ],
+    onSubmit: async (v) => { v.product_id = p.id; const r = await api.post('/stock/adjust', v); toast(`New balance: ${fmt.num(r.balance)}`, 'ok'); table.reload(); },
+  });
+}
+
+function productHistory(p) {
+  const m = modal({ title: `Stock history — ${p.name}`, size: 'wide', body: '<div id="h"></div>', footer: false });
+  new DataTable($('#h', m.body), { dataset: 'movements', params: { product_id: p.id }, filters: [{ param: 'type', label: 'Type', options: STATUS.move }, ...dateFilters()], pageSize: 10 });
+}
+
+/* ---------- Simple CRUD pages ---------- */
+function crudPage({ key, title, icon, group, perm, writePerm, delPerm = writePerm, endpoint, dataset, fields, filters = [], search, cell = {}, singular, extraActions, size }) {
+  PAGES[key] = {
+    title, icon, group, perm,
+    render(view) {
+      const el = section(view, `<div class="card-head"><h2>${esc(title)}</h2><div id="addWrap"></div></div><div id="t"></div>`);
+      const canWrite = has(writePerm);
+      if (canWrite) $('#addWrap', el).innerHTML = `<button class="btn primary" id="add">+ New ${esc(singular)}</button>`;
+      const open = async (id) => {
+        const values = id ? await api.get(`/${endpoint}/${id}`).catch(fail) : { active: 1 };
+        if (!values) return;
+        const flds = typeof fields === 'function' ? await fields() : fields;
+        formModal({
+          title: `${id ? 'Edit' : 'New'} ${singular}`, fields: flds, values, size,
+          onSubmit: async (v) => { await (id ? api.put(`/${endpoint}/${id}`, v) : api.post(`/${endpoint}`, v)); toast(`${singular[0].toUpperCase() + singular.slice(1)} saved`, 'ok'); t.reload(); },
+        });
+      };
+      const t = new DataTable($('#t', el), {
+        dataset, filters, searchPlaceholder: search, cell,
+        actions: (r) => (extraActions ? extraActions(r) : '') + (canWrite ? btn('edit', 'Edit') : '') + (has(delPerm) ? btn('del', 'Delete', 'danger') : ''),
+        onAction: async (act, r) => {
+          if (act === 'edit') return open(r.id);
+          if (act === 'del' && await confirmDialog({ title: `Delete ${singular}`, message: `Delete "${r.name}"? Records with history are deactivated instead.`, confirmLabel: 'Delete', danger: true })) {
+            const res = await api.del(`/${endpoint}/${r.id}`).catch(fail);
+            if (res) { toast(res.deactivated ? 'Record is in use; it was deactivated' : 'Deleted', 'ok'); lookup('categories', true); lookup('suppliers', true); t.reload(); }
+            return;
+          }
+          if (PAGE_ACTIONS[key]) PAGE_ACTIONS[key](act, r);
+        },
+      });
+      const add = $('#add', el);
+      if (add) add.onclick = () => open();
+    },
+  };
+}
+const PAGE_ACTIONS = {};
+
+crudPage({
+  key: 'categories', title: 'Categories', icon: '▦', group: 'Inventory', perm: 'products.view', writePerm: 'products.manage', endpoint: 'categories', dataset: 'categories', singular: 'category',
+  search: 'Search categories…', fields: [{ name: 'name', label: 'Name', required: true, full: true }, { name: 'description', label: 'Description', type: 'textarea', full: true }],
+});
+
+const contactFields = [
+  { name: 'phone', label: 'Phone' }, { name: 'email', label: 'Email', type: 'email' },
+  { name: 'address', label: 'Address', type: 'textarea', full: true, rows: 2 }, { name: 'tin', label: 'TIN' },
+];
+
+crudPage({
+  key: 'customers', title: 'Customers', icon: '☺', group: 'People', perm: 'customers.view', writePerm: 'customers.manage', delPerm: 'customers.delete', endpoint: 'customers', dataset: 'customers', singular: 'customer',
+  search: 'Search name, phone, email, TIN…', filters: [{ param: 'active', label: 'State', options: STATUS.active }],
+  fields: [{ name: 'name', label: 'Name', required: true, full: true }, ...contactFields, { name: 'vat_number', label: 'VAT number' }, { name: 'notes', label: 'Notes', type: 'textarea', full: true, rows: 2 }, { name: 'active', label: 'Active', type: 'checkbox', full: true }],
+  cell: { name: (v) => `<b>${esc(v)}</b>` },
+  extraActions: (r) => btn('sales', 'Sales'),
+});
+PAGE_ACTIONS.customers = (act, r) => {
+  if (act !== 'sales') return;
+  const m = modal({ title: `Sales — ${r.name}`, size: 'wide', body: '<div id="h"></div>', footer: false });
+  new DataTable($('#h', m.body), { dataset: 'sales', params: { customer_id: r.id }, filters: [{ param: 'status', label: 'Status', options: STATUS.sale }, ...dateFilters()], onAction: (a, row) => showSale(row.id), actions: () => btn('view', 'View'), cell: { number: (v) => `<b>${esc(v)}</b>` } });
+};
+
+crudPage({
+  key: 'suppliers', title: 'Suppliers', icon: '⛟', group: 'People', perm: 'suppliers.view', writePerm: 'suppliers.manage', endpoint: 'suppliers', dataset: 'suppliers', singular: 'supplier',
+  search: 'Search name, contact, phone, email…', filters: [{ param: 'active', label: 'State', options: STATUS.active }],
+  fields: [{ name: 'name', label: 'Supplier name', required: true, full: true }, { name: 'contact_person', label: 'Contact person' }, ...contactFields, { name: 'notes', label: 'Notes', type: 'textarea', full: true, rows: 2 }, { name: 'active', label: 'Active', type: 'checkbox', full: true }],
+  cell: { name: (v) => `<b>${esc(v)}</b>` },
+  extraActions: () => btn('orders', 'Orders'),
+});
+PAGE_ACTIONS.suppliers = (act, r) => {
+  if (act !== 'orders') return;
+  const m = modal({ title: `Purchase orders — ${r.name}`, size: 'wide', body: '<div id="h"></div>', footer: false });
+  new DataTable($('#h', m.body), { dataset: 'purchases', params: { supplier_id: r.id }, filters: [{ param: 'status', label: 'Status', options: STATUS.po }, ...dateFilters()] });
+};
+
+/* ---------- Purchases & goods receiving ---------- */
+const lineTable = (cols, rows) => `<div class="table-wrap" style="margin-top:8px"><table class="dt"><thead><tr>${cols.map((c) => `<th class="${c.num ? 'num' : ''}">${c.l}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
+
+async function poForm(id, table, preset) {
+  const sups = await lookup('suppliers', true);
+  const po = id ? await api.get('/purchases/' + id) : preset || { status: 'draft', items: [] };
+  const lines = po.items.map((i) => ({ product_id: i.product_id, label: `${i.sku} — ${i.name}`, qty: i.qty, cost: i.cost }));
+  const body = document.createElement('div');
+  body.innerHTML = `<div class="form-grid">
+      <label>Supplier *<select name="supplier_id" required>${opts(sups).map((o) => `<option value="${o.value}"${o.value === po.supplier_id ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}</select></label>
+      <label>Status<select name="status"><option value="draft">Draft</option><option value="ordered"${po.status === 'ordered' ? ' selected' : ''}>Ordered (sent to supplier)</option></select></label>
+      <label>Expected delivery date<input type="date" name="expected_date" value="${esc(po.expected_date || '')}"></label>
+      <label>Notes<input name="notes" value="${esc(po.notes || '')}"></label></div>
+    <h3 style="margin:16px 0 6px">Items</h3><div id="ta"></div>
+    <div class="table-wrap" style="margin-top:8px"><table class="dt"><thead><tr><th>Product</th><th class="num" style="width:110px">Qty</th><th class="num" style="width:120px">Unit cost</th><th class="num">Line total</th><th></th></tr></thead><tbody id="lines"></tbody></table></div>
+    <div class="right" style="margin-top:10px;font-size:16px"><b>Total: <span id="ptotal"></span></b></div><div class="error hidden" id="perr" style="margin-top:10px"></div>`;
+  const total = () => fmt.money(lines.reduce((a, l) => a + l.qty * l.cost, 0));
+  const draw = () => {
+    $('#lines', body).innerHTML = lines.length ? lines.map((l, i) => `<tr><td>${esc(l.label)}</td>
+      <td><input type="number" min="0.001" step="0.001" value="${l.qty}" data-i="${i}" data-k="qty"></td>
+      <td><input type="number" min="0" step="0.01" value="${l.cost}" data-i="${i}" data-k="cost"></td>
+      <td class="num">${fmt.money(l.qty * l.cost)}</td><td><button class="btn small danger" data-rm="${i}">✕</button></td></tr>`).join('') : '<tr><td colspan="5" class="empty">Search above to add products</td></tr>';
+    $('#ptotal', body).textContent = total();
+  };
+  const ta = typeahead({
+    placeholder: 'Search product to add (SKU / name)…', render: (p) => `${esc(p.sku)} — ${esc(p.name)} <span class="muted small">cost ${fmt.money(p.cost)}</span>`,
+    fetch: async (q) => (await api.get(`/data/products?q=${encodeURIComponent(q)}&active=1&limit=8`)).rows,
+    onPick: (p) => { const ex = lines.find((l) => l.product_id === p.id); if (ex) ex.qty += 1; else lines.push({ product_id: p.id, label: `${p.sku} — ${p.name}`, qty: 1, cost: p.cost }); draw(); },
+  });
+  $('#ta', body).append(ta.el);
+  body.addEventListener('input', (e) => {
+    const k = e.target.dataset.k;
+    if (!k) return;
+    const l = lines[Number(e.target.dataset.i)];
+    l[k] = Number(e.target.value) || 0;
+    $('.num', e.target.closest('tr')).textContent = fmt.money(l.qty * l.cost);
+    $('#ptotal', body).textContent = total();
+  });
+  body.addEventListener('click', (e) => { const r = e.target.closest('[data-rm]'); if (r) { lines.splice(Number(r.dataset.rm), 1); draw(); } });
+  draw();
+  const m = modal({ title: id ? `Edit ${po.number}` : 'New purchase order', size: 'wide', body, footer: '<button class="btn" data-c>Cancel</button><button class="btn primary" data-s>Save purchase order</button>' });
+  $('[data-c]', m.foot).onclick = m.close;
+  $('[data-s]', m.foot).onclick = async () => {
+    const payload = { supplier_id: $('[name=supplier_id]', body).value, status: $('[name=status]', body).value, notes: $('[name=notes]', body).value,
+      expected_date: $('[name=expected_date]', body).value, items: lines.map((l) => ({ product_id: l.product_id, qty: l.qty, cost: l.cost })) };
+    try { await (id ? api.put('/purchases/' + id, payload) : api.post('/purchases', payload)); toast('Purchase order saved', 'ok'); m.close(); if (table) table.reload(); } catch (err) { const b = $('#perr', body); b.textContent = err.message; b.classList.remove('hidden'); }
+  };
+}
+
+/** Create draft purchase orders from low-stock products, one per supplier. */
+async function orderLowStock(table) {
+  let groups;
+  try { groups = await api.get('/purchases/suggest'); } catch (e) { return fail(e); }
+  if (!groups.length) return toast('Nothing needs reordering — no low-stock products without stock already on order');
+  const body = document.createElement('div');
+  body.innerHTML = `<p class="muted">Products at or below their reorder level, net of stock already on order. One draft purchase order is created for each ticked supplier; you can edit quantities afterwards.</p>` +
+    groups.map((g, gi) => `<div class="card" style="margin-bottom:12px"><label class="check"><input type="checkbox" data-g="${gi}" checked> <b>${esc(g.supplier)}</b> <span class="muted small">${g.items.length} item(s) · ${fmt.money(g.items.reduce((a, i) => a + i.qty * i.cost, 0))}</span></label>
+      ${lineTable([{ l: 'Product' }, { l: 'In stock', num: 1 }, { l: 'On order', num: 1 }, { l: 'Order qty', num: 1 }, { l: 'Unit cost', num: 1 }],
+        g.items.map((i) => `<tr><td>${esc(i.sku)} — ${esc(i.name)}</td><td class="num">${fmt.num(i.stock)}</td><td class="num">${fmt.num(i.on_order)}</td><td class="num"><b>${fmt.num(i.qty)}</b></td><td class="num">${fmt.money(i.cost)}</td></tr>`).join(''))}</div>`).join('');
+  const m = modal({ title: 'Order low-stock products', size: 'mid', body, footer: '<button class="btn" data-c>Cancel</button><button class="btn primary" data-s>Create draft purchase orders</button>' });
+  $('[data-c]', m.foot).onclick = m.close;
+  $('[data-s]', m.foot).onclick = async () => {
+    let n = 0;
+    try {
+      for (const cb of $$('[data-g]', body).filter((c) => c.checked)) {
+        const g = groups[Number(cb.dataset.g)];
+        await api.post('/purchases', { supplier_id: g.supplier_id, status: 'draft', notes: 'Auto-generated from low stock', items: g.items.map((i) => ({ product_id: i.product_id, qty: i.qty, cost: i.cost })) });
+        n++;
+      }
+    } catch (e) { fail(e); }
+    if (n) { toast(`${n} draft purchase order${n > 1 ? 's' : ''} created`, 'ok'); m.close(); if (table) table.reload(); }
+  };
+}
+
+/** Receive stock against a purchase order (po given) or directly from a supplier. */
+async function receiveModal({ po = null, onDone }) {
+  const [sups, openPos] = po ? [[], []] : await Promise.all([lookup('suppliers', true), api.get('/purchases/open')]);
+  const lines = po ? po.items.map((i) => ({ po_item_id: i.id, product_id: i.product_id, label: `${i.sku} — ${i.name}`, ordered: i.qty, received: i.received_qty, out: Math.round((i.qty - i.received_qty) * 1000) / 1000, qty: Math.round((i.qty - i.received_qty) * 1000) / 1000, cost: i.cost })).filter((l) => l.out > 0) : [];
+  const body = document.createElement('div');
+  body.innerHTML = `${po ? `<p style="margin-top:0">Receiving against <b>${esc(po.number)}</b> from <b>${esc(po.supplier_name)}</b>${po.expected_date ? ` <span class="muted">(expected ${esc(po.expected_date)})</span>` : ''}</p>` : ''}
+    <div class="form-grid">
+      ${po ? '' : `<label>Against purchase order<select name="po"><option value="">Direct receipt (no purchase order)</option>${openPos.map((o) => `<option value="${o.id}">${esc(o.number)} — ${esc(o.supplier)}</option>`).join('')}</select></label>
+      <label>Supplier *<select name="supplier_id" required>${opts(sups).map((o) => `<option value="${o.value}">${esc(o.label)}</option>`).join('')}</select></label>`}
+      <label>Supplier invoice / delivery note no.<input name="supplier_ref" maxlength="80"></label><label>Notes<input name="notes" maxlength="500"></label></div>
+    ${po ? '' : '<h3 style="margin:16px 0 6px">Items received</h3><div id="ta"></div>'}
+    <div id="lt"></div>
+    <div class="right" style="margin-top:10px;font-size:16px"><b>Value received: <span id="rtotal"></span></b></div>
+    <label class="check" style="margin-top:10px"><input type="checkbox" id="printGrn" checked> Open the goods received note (PDF) after saving</label>
+    <div class="error hidden" id="rerr" style="margin-top:10px"></div>`;
+  const total = () => fmt.money(lines.reduce((a, l) => a + l.qty * l.cost, 0));
+  const draw = () => {
+    $('#lt', body).innerHTML = lineTable(po
+      ? [{ l: 'Product' }, { l: 'Ordered', num: 1 }, { l: 'Received', num: 1 }, { l: 'Outstanding', num: 1 }, { l: 'Receive now' }, { l: 'Unit cost' }]
+      : [{ l: 'Product' }, { l: 'Qty received' }, { l: 'Unit cost' }, { l: '' }],
+    lines.length ? lines.map((l, i) => `<tr><td>${esc(l.label)}</td>
+      ${po ? `<td class="num">${fmt.num(l.ordered)}</td><td class="num">${fmt.num(l.received)}</td><td class="num">${fmt.num(l.out)}</td>` : ''}
+      <td><input type="number" min="0" ${po ? `max="${l.out}"` : ''} step="0.001" value="${l.qty}" data-i="${i}" data-k="qty" style="min-width:90px"></td>
+      <td><input type="number" min="0" step="0.01" value="${l.cost}" data-i="${i}" data-k="cost" style="min-width:90px"></td>
+      ${po ? '' : `<td><button class="btn small danger" data-rm="${i}">✕</button></td>`}</tr>`).join('')
+      : `<tr><td colspan="6" class="empty">${po ? 'Everything on this order has been received' : 'Search above to add the products you received'}</td></tr>`);
+    $('#rtotal', body).textContent = total();
+  };
+  if (!po) {
+    const ta = typeahead({
+      placeholder: 'Search product received (SKU / name / barcode)…', render: (p) => `${esc(p.sku)} — ${esc(p.name)} <span class="muted small">last cost ${fmt.money(p.cost)}</span>`,
+      fetch: async (q) => (await api.get(`/data/products?q=${encodeURIComponent(q)}&active=1&limit=8`)).rows,
+      onPick: (p) => { const ex = lines.find((l) => l.product_id === p.id); if (ex) ex.qty += 1; else lines.push({ product_id: p.id, label: `${p.sku} — ${p.name}`, qty: 1, cost: p.cost }); draw(); },
+    });
+    $('#ta', body).append(ta.el);
+    $('[name=po]', body).addEventListener('change', async (e) => {
+      if (!e.target.value) return;
+      try { const full = await api.get('/purchases/' + e.target.value); m.close(); receiveModal({ po: full, onDone }); } catch (err) { fail(err); }
+    });
+  }
+  body.addEventListener('input', (e) => {
+    const k = e.target.dataset.k; if (!k) return;
+    lines[Number(e.target.dataset.i)][k] = e.target.value === '' ? 0 : Number(e.target.value);
+    $('#rtotal', body).textContent = total();
+  });
+  body.addEventListener('click', (e) => { const r = e.target.closest('[data-rm]'); if (r) { lines.splice(Number(r.dataset.rm), 1); draw(); } });
+  draw();
+  const m = modal({ title: po ? `Receive stock — ${po.number}` : 'Receive stock', size: 'wide', body, footer: '<button class="btn" data-c>Cancel</button><button class="btn primary" data-s>Receive stock</button>' });
+  $('[data-c]', m.foot).onclick = m.close;
+  $('[data-s]', m.foot).onclick = async () => {
+    const err = (t) => { const b = $('#rerr', body); b.textContent = t; b.classList.remove('hidden'); };
+    const payload = { po_id: po ? po.id : undefined, supplier_id: po ? undefined : $('[name=supplier_id]', body).value,
+      supplier_ref: $('[name=supplier_ref]', body).value, notes: $('[name=notes]', body).value,
+      items: lines.map((l) => ({ po_item_id: l.po_item_id, product_id: l.product_id, qty: l.qty, cost: l.cost })) };
+    if (!lines.some((l) => l.qty > 0)) return err('Enter a quantity for at least one item');
+    const go = async () => api.post('/receipts', payload);
+    try {
+      if ($('#printGrn', body).checked) await openDocAsync(async () => { const g = await go(); return `/receipts/${g.id}/pdf`; }); else await go();
+      toast('Stock received', 'ok'); m.close(); if (onDone) onDone();
+    } catch (e) { err(e.message); }
+  };
+}
+
+async function viewReceipt(id) {
+  let g;
+  try { g = await api.get('/receipts/' + id); } catch (e) { return fail(e); }
+  const m = modal({ title: `Goods received note ${g.number}`, size: 'mid', footer: '<button class="btn primary" data-pdf>🖨 GRN PDF</button>',
+    body: `<dl class="kv"><dt>Date</dt><dd>${esc(g.received_at)}</dd><dt>Supplier</dt><dd>${esc(g.supplier_name)}</dd><dt>Purchase order</dt><dd>${esc(g.po_number || 'Direct receipt')}</dd>
+      <dt>Supplier ref</dt><dd>${esc(g.supplier_ref || '—')}</dd><dt>Received by</dt><dd>${esc(g.received_by || '—')}</dd>${g.notes ? `<dt>Notes</dt><dd>${esc(g.notes)}</dd>` : ''}</dl>
+      ${lineTable([{ l: 'Product' }, { l: 'Qty', num: 1 }, { l: 'Unit cost', num: 1 }, { l: 'Line total', num: 1 }], g.items.map((i) => `<tr><td>${esc(i.sku)} — ${esc(i.name)}</td><td class="num">${fmt.num(i.qty)} ${esc(i.unit)}</td><td class="num">${fmt.money(i.cost)}</td><td class="num">${fmt.money(i.qty * i.cost)}</td></tr>`).join(''))}
+      <div class="right" style="margin-top:10px"><b>Total: ${fmt.money(g.total)}</b></div>` });
+  $('[data-pdf]', m.foot).onclick = () => openDoc(`/receipts/${id}/pdf`);
+}
+
+async function viewPo(id, table) {
+  let po;
+  try { po = await api.get('/purchases/' + id); } catch (e) { return fail(e); }
+  const open = ['draft', 'ordered', 'partial'].includes(po.status);
+  const m = modal({ title: `Purchase order ${po.number}`, size: 'mid', footer: '',
+    body: `<dl class="kv"><dt>Status</dt><dd><span class="badge ${po.status}">${po.status}</span>${po.short_closed ? ' <span class="muted small">closed short</span>' : ''}</dd><dt>Supplier</dt><dd>${esc(po.supplier_name)}</dd>
+      <dt>Created</dt><dd>${esc(po.created_at)}</dd><dt>Expected</dt><dd>${esc(po.expected_date || '—')}</dd>${po.notes ? `<dt>Notes</dt><dd>${esc(po.notes)}</dd>` : ''}</dl>
+      ${lineTable([{ l: 'Product' }, { l: 'Ordered', num: 1 }, { l: 'Received', num: 1 }, { l: 'Outstanding', num: 1 }, { l: 'Unit cost', num: 1 }, { l: 'Line total', num: 1 }],
+        po.items.map((i) => `<tr><td>${esc(i.sku)} — ${esc(i.name)}</td><td class="num">${fmt.num(i.qty)}</td><td class="num">${fmt.num(i.received_qty)}</td><td class="num">${fmt.num(Math.max(i.qty - i.received_qty, 0))}</td><td class="num">${fmt.money(i.cost)}</td><td class="num">${fmt.money(i.qty * i.cost)}</td></tr>`).join(''))}
+      <div class="right" style="margin:10px 0"><b>Order total: ${fmt.money(po.total)}</b></div>
+      <h3>Goods received</h3>${po.receipts.length ? po.receipts.map((r) => `<div class="list-row"><span><a href="#" data-grn="${r.id}">${esc(r.number)}</a> <span class="muted small">${esc(fmt.dt(r.received_at))}${r.supplier_ref ? ' · ' + esc(r.supplier_ref) : ''}</span></span><b>${fmt.money(r.total)}</b></div>`).join('') : '<p class="muted">Nothing received yet.</p>'}` });
+  m.foot.innerHTML = `<button class="btn" data-pdf>PO PDF</button>${open && has('purchases.receive') ? '<button class="btn primary" data-rec>Receive stock</button>' : ''}${po.status === 'partial' && has('purchases.manage') ? '<button class="btn danger" data-short>Close short</button>' : ''}`;
+  const on = (s, fn) => { const b = $(s, m.foot); if (b) b.onclick = fn; };
+  on('[data-pdf]', () => openDoc(`/purchases/${id}/pdf`));
+  on('[data-rec]', () => { m.close(); receiveModal({ po, onDone: () => table && table.reload() }); });
+  on('[data-short]', async () => {
+    if (!(await confirmDialog({ title: 'Close short', message: `Stop waiting for the balance of ${po.number}? The outstanding quantities will not be received.`, confirmLabel: 'Close short', danger: true }))) return;
+    try { await api.post(`/purchases/${id}/close`); toast('Purchase order closed', 'ok'); m.close(); if (table) table.reload(); } catch (e) { fail(e); }
+  });
+  m.body.addEventListener('click', (e) => { const a = e.target.closest('[data-grn]'); if (a) { e.preventDefault(); viewReceipt(a.dataset.grn); } });
+}
+
+PAGES.purchases = {
+  title: 'Purchase Orders', icon: '⇩', perm: 'purchases.view', group: 'Inventory',
+  render(view) {
+    const el = section(view, `<div class="card-head"><h2>Purchase orders</h2><div style="display:flex;gap:8px;flex-wrap:wrap">${has('purchases.manage') ? '<button class="btn" id="low">Order low-stock items</button><button class="btn primary" id="add">+ New purchase order</button>' : ''}</div></div><div id="t"></div>`);
+    const t = new DataTable($('#t', el), {
+      dataset: 'purchases', searchPlaceholder: 'Search PO number, supplier, notes…',
+      filters: [{ param: 'status', label: 'Status', options: STATUS.po }, supFilter(), ...dateFilters()],
+      cell: {
+        number: (v) => `<b>${esc(v)}</b>`,
+        status: (v, r) => `<span class="badge ${v}">${v}</span>${r.short_closed ? ' <span class="muted small">short</span>' : ''}`,
+        expected_date: (v, r) => (v ? `<span style="${v < new Date().toISOString().slice(0, 10) && ['ordered', 'partial'].includes(r.status) ? 'color:var(--bad);font-weight:600' : ''}">${esc(v)}</span>` : '<span class="muted">—</span>'),
+      },
+      actions: (r) => btn('view', 'View') + (has('purchases.receive') && ['draft', 'ordered', 'partial'].includes(r.status) ? btn('receive', 'Receive') : '') + (has('purchases.manage') && ['draft', 'ordered'].includes(r.status) ? btn('edit', 'Edit') + btn('cancel', 'Cancel', 'danger') : '') + btn('pdf', 'PDF'),
+      onAction: async (act, r) => {
+        if (act === 'pdf') return openDoc(`/purchases/${r.id}/pdf`);
+        if (act === 'view') return viewPo(r.id, t);
+        if (act === 'edit') return poForm(r.id, t).catch(fail);
+        if (act === 'receive') return api.get('/purchases/' + r.id).then((po) => receiveModal({ po, onDone: () => t.reload() })).catch(fail);
+        if (act === 'cancel' && await confirmDialog({ title: 'Cancel purchase order', message: `Cancel ${r.number}?`, confirmLabel: 'Cancel order', danger: true })) { await api.post(`/purchases/${r.id}/cancel`).catch(fail); t.reload(); }
+      },
+    });
+    if ($('#add', el)) { $('#add', el).onclick = () => poForm(null, t).catch(fail); $('#low', el).onclick = () => orderLowStock(t); }
+  },
+};
+
+PAGES.receiving = {
+  title: 'Goods Receiving', icon: '⤓', perm: 'purchases.view', group: 'Inventory',
+  render(view) {
+    const el = section(view, `<div class="card-head"><h2>Goods received notes</h2>${has('purchases.receive') ? '<button class="btn primary" id="add">+ Receive stock</button>' : ''}</div><div id="t"></div>`);
+    const t = new DataTable($('#t', el), {
+      dataset: 'receipts', searchPlaceholder: 'Search GRN, supplier, PO, supplier ref…',
+      filters: [supFilter(), { param: 'source', label: 'Source', options: [{ value: 'po', label: 'Against a PO' }, { value: 'direct', label: 'Direct receipt' }] }, ...dateFilters()],
+      cell: { number: (v) => `<b>${esc(v)}</b>`, po_number: (v) => (v ? esc(v) : '<span class="muted">direct</span>') },
+      actions: () => btn('view', 'View') + btn('pdf', 'GRN PDF'),
+      onAction: (act, r) => (act === 'view' ? viewReceipt(r.id) : openDoc(`/receipts/${r.id}/pdf`)),
+    });
+    if ($('#add', el)) $('#add', el).onclick = () => receiveModal({ onDone: () => t.reload() }).catch(fail);
+  },
+};
+
+/* ---------- Stock movements ---------- */
+PAGES.movements = {
+  title: 'Stock Movements', icon: '⇅', perm: 'stock.movements', group: 'Inventory',
+  render(view) {
+    const el = section(view, '<div class="card-head"><h2>Stock movements</h2></div><div id="t"></div>');
+    new DataTable($('#t', el), {
+      dataset: 'movements', searchPlaceholder: 'Search product, SKU, reference, user…', filters: [{ param: 'type', label: 'Type', options: STATUS.move }, ...dateFilters()],
+      cell: { qty: (v) => `<b style="color:var(--${v < 0 ? 'bad' : 'ok'})">${v > 0 ? '+' : ''}${fmt.num(v)}</b>` },
+    });
+  },
+};
+
+/* ---------- Sales ---------- */
+PAGES.sales = {
+  title: 'Sales', icon: '☷', perm: 'sales.view', group: 'Sales',
+  render(view) {
+    const el = section(view, '<div class="card-head"><h2>Sales history</h2><a class="btn primary" href="#/pos">Open POS</a></div><div id="t"></div>');
+    const t = new DataTable($('#t', el), {
+      dataset: 'sales', searchPlaceholder: 'Search sale #, customer, cashier, invoice…',
+      filters: [{ param: 'status', label: 'Status', options: STATUS.sale }, { param: 'method', label: 'Payment', options: STATUS.method }, ...dateFilters()],
+      cell: { number: (v) => `<b>${esc(v)}</b>` },
+      actions: (r) => btn('view', 'View') + btn('receipt', '🖨 Receipt') + (r.status === 'completed' && (r.invoice || has('sales.invoice')) ? btn('invoice', r.invoice ? '🖨 Invoice' : 'Invoice') : ''),
+      onAction: (act, r) => {
+        if (act === 'view') return showSale(r.id, () => t.reload());
+        if (act === 'receipt') return openDoc(`/sales/${r.id}/receipt.html?print=1`);
+        if (act === 'invoice') return invoiceFlow(r.id).then(() => t.reload());
+      },
+    });
+  },
+};
+
+/* ---------- Reports ---------- */
+const REPORT_INFO = {
+  stock_valuation: { desc: 'Stock on hand valued at cost and retail, per product.', f: ['category_id', 'supplier_id'] },
+  low_stock: { desc: 'Products at or below reorder level with suggested order quantities.', f: ['category_id', 'supplier_id'] },
+  products: { desc: 'Full product catalogue with prices, VAT and stock status.', f: ['category_id', 'supplier_id', 'status'] },
+  movements: { desc: 'Every stock increase and decrease with who did it and why.', f: ['from', 'to', 'type'] },
+  sales: { desc: 'All sales with discounts, VAT and totals.', f: ['from', 'to', 'status', 'method'] },
+  sales_by_product: { desc: 'Quantity, revenue and profit per product.', f: ['from', 'to', 'category_id'] },
+  payments: { desc: 'Cash up: payments by method (USD, ZAR, EcoCash, OneMoney, InnBucks).', f: ['from', 'to', 'method'] },
+  purchases: { desc: 'Purchase orders by supplier and status.', f: ['from', 'to', 'status', 'supplier_id'] },
+  receipts: { desc: 'Goods received notes: what arrived, from whom, against which order, and its value.', f: ['from', 'to', 'supplier_id'] },
+  customers: { desc: 'Customer list with order count and lifetime spend.', f: [] },
+  suppliers: { desc: 'Supplier list with products supplied and purchase totals.', f: [] },
+  categories: { desc: 'Product categories and product counts.', f: [] },
+  users: { desc: 'System users and roles.', f: [] },
+  sessions: { desc: 'POS sessions with takings and cash variances (open the Z Reports page for individual Z reports).', f: ['from', 'to'] },
+};
+PAGES.reports = {
+  title: 'Reports', icon: '▥', perm: 'reports.view', group: 'Sales',
+  async render(view) {
+    const [list, cats, sups] = await Promise.all([api.get('/reports'), lookup('categories'), lookup('suppliers')]);
+    const sel = (name, label, options) => `<label>${label}<select data-f="${name}"><option value="">All</option>${options.map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('')}</select></label>`;
+    const ctl = {
+      from: () => '<label>From<input type="date" data-f="from"></label>', to: () => '<label>To<input type="date" data-f="to"></label>',
+      category_id: () => sel('category_id', 'Category', opts(cats)), supplier_id: () => sel('supplier_id', 'Supplier', opts(sups)),
+      status: () => sel('status', 'Status', STATUS.product), type: () => sel('type', 'Type', STATUS.move), method: () => sel('method', 'Payment', STATUS.method),
+    };
+    view.innerHTML = '<div class="report-grid">' + list.filter((r) => REPORT_INFO[r.key]).map((r) => {
+      const info = REPORT_INFO[r.key];
+      const f = info.f.map((k) => (k === 'status' && r.key === 'sales' ? sel('status', 'Status', STATUS.sale) : k === 'status' && r.key === 'purchases' ? sel('status', 'Status', STATUS.po) : ctl[k]())).join('');
+      return `<div class="card report-card" data-r="${r.key}"><h2>${esc(r.title)}</h2><p>${esc(info.desc)}</p>${f ? `<div class="row">${f}</div>` : ''}
+        <div class="row"><button class="btn primary" data-pdf>⬇ Download PDF</button><button class="btn" data-view>View table</button></div></div>`;
+    }).join('') + '</div>';
+    const params = (card) => Object.fromEntries($$('[data-f]', card).filter((i) => i.value).map((i) => [i.dataset.f, i.value]));
+    view.addEventListener('click', (e) => {
+      const card = e.target.closest('.report-card');
+      if (!card) return;
+      const key = card.dataset.r;
+      if (e.target.closest('[data-pdf]')) window.open(`/api/data/${key}/pdf?${new URLSearchParams(params(card))}`, '_blank');
+      if (e.target.closest('[data-view]')) {
+        const m = modal({ title: list.find((r) => r.key === key).title, size: 'wide', body: '<div id="h"></div>', footer: false });
+        new DataTable($('#h', m.body), { dataset: key, params: params(card) });
+      }
+    });
+  },
+};
+
+/* ---------- Users ---------- */
+PAGES.users = {
+  title: 'Users', icon: '⚿', perm: 'users.manage', group: 'Admin',
+  render(view) {
+    const el = section(view, '<div class="card-head"><h2>Users</h2><button class="btn primary" id="add">+ New user</button></div><div id="t"></div>');
+    const open = async (id) => {
+      const u = id ? await api.get('/users/' + id).catch(fail) : { role: 'cashier', active: 1 };
+      if (!u) return;
+      formModal({
+        title: id ? 'Edit user' : 'New user', values: u,
+        fields: [
+          { name: 'username', label: 'Username', required: true, autocomplete: 'off' }, { name: 'full_name', label: 'Full name', required: true },
+          { name: 'role', label: 'Role', type: 'select', required: true, options: [{ value: 'cashier', label: 'Cashier (POS only)' }, { value: 'manager', label: 'Manager' }, { value: 'admin', label: 'Administrator' }] },
+          { name: 'password', label: id ? 'New password (leave blank to keep)' : 'Password', type: 'password', required: !id, autocomplete: 'new-password', help: 'At least 8 characters. The user must change it at next sign-in.' },
+          { name: 'active', label: 'Active', type: 'checkbox', full: true },
+        ],
+        onSubmit: async (v) => { if (!v.password) delete v.password; await (id ? api.put('/users/' + id, v) : api.post('/users', v)); toast('User saved', 'ok'); t.reload(); },
+      });
+    };
+    const t = new DataTable($('#t', el), {
+      dataset: 'users', searchPlaceholder: 'Search users…', filters: [{ param: 'role', label: 'Role', options: ['admin', 'manager', 'cashier'].map((v) => ({ value: v, label: v })) }, { param: 'active', label: 'State', options: STATUS.active }],
+      actions: (r) => btn('edit', 'Edit') + (r.role === 'admin' ? '' : btn('perms', 'Permissions')),
+      onAction: (a, r) => (a === 'perms' ? userPermissions(r) : open(r.id)),
+    });
+    $('#add', el).onclick = () => open();
+  },
+};
+
+/* ---------- Roles & permissions ---------- */
+const groupRows = (cat, cell) => {
+  let last = '';
+  return cat.map((p) => `${p.group !== last ? `<tr><td colspan="4" style="background:var(--soft);font-weight:700">${esc(last = p.group)}</td></tr>` : ''}${cell(p)}`).join('');
+};
+
+PAGES.roles = {
+  title: 'Roles & Permissions', icon: '⛨', perm: 'permissions.manage', group: 'Admin',
+  async render(view) {
+    const d = await api.get('/permissions');
+    const roleSets = { manager: new Set(d.roles.manager), cashier: new Set(d.roles.cashier) };
+    const el = section(view, `<div class="card-head"><div><h2>Roles &amp; permissions</h2><div class="muted small">Choose what each role may do. Changes apply to every user in the role on their next request. Individual users can be given extra or fewer permissions from the Users page.</div></div>
+      <div style="display:flex;gap:8px"><button class="btn" id="reset">Restore defaults</button><button class="btn primary" id="save">Save changes</button></div></div>
+      <div class="table-wrap"><table class="dt"><thead><tr><th>Permission</th><th style="text-align:center;width:110px">Administrator</th><th style="text-align:center;width:110px">Manager</th><th style="text-align:center;width:110px">Cashier</th></tr></thead>
+      <tbody>${groupRows(d.catalogue, (p) => `<tr><td>${esc(p.label)}</td><td style="text-align:center" class="muted">✓</td>
+        ${['manager', 'cashier'].map((r) => `<td style="text-align:center">${p.locked ? '<span class="muted small">admin only</span>' : `<input type="checkbox" data-r="${r}" data-p="${p.key}" ${roleSets[r].has(p.key) ? 'checked' : ''} aria-label="${esc(p.label)} for ${r}">`}</td>`).join('')}</tr>`)}</tbody></table></div>`);
+    $('#reset', el).onclick = () => {
+      $$('input[data-p]', el).forEach((i) => { i.checked = d.defaults[i.dataset.r].includes(i.dataset.p); });
+      toast('Defaults restored — click Save to apply');
+    };
+    $('#save', el).onclick = async () => {
+      try {
+        for (const r of ['manager', 'cashier']) await api.put(`/permissions/roles/${r}`, { permissions: $$(`input[data-r=${r}]:checked`, el).map((i) => i.dataset.p) });
+        toast('Permissions saved', 'ok');
+      } catch (e) { fail(e); }
+    };
+  },
+};
+
+async function userPermissions(u) {
+  let d;
+  try { d = await api.get(`/users/${u.id}/permissions`); } catch (e) { return fail(e); }
+  const role = new Set(d.role_permissions);
+  const body = `<p class="muted" style="margin-top:0"><b>${esc(d.user.full_name)}</b> has the <b>${esc(d.user.role)}</b> role. By default they get that role's permissions; use the choices below to grant or deny individual permissions for this user only.</p>
+    <div class="table-wrap"><table class="dt"><thead><tr><th>Permission</th><th style="width:90px">From role</th><th style="width:150px">This user</th></tr></thead><tbody>
+    ${groupRows(d.catalogue.filter((p) => !p.locked), (p) => `<tr><td>${esc(p.label)}</td><td>${role.has(p.key) ? '<span class="badge ok">yes</span>' : '<span class="badge inactive">no</span>'}</td>
+      <td><select data-p="${p.key}"><option value="">Inherit from role</option><option value="grant"${d.overrides[p.key] === 1 ? ' selected' : ''}>Grant</option><option value="deny"${d.overrides[p.key] === 0 ? ' selected' : ''}>Deny</option></select></td></tr>`)}</tbody></table></div>`;
+  const m = modal({ title: `Permissions — ${u.username}`, size: 'mid', body, footer: '<button class="btn" data-c>Cancel</button><button class="btn primary" data-s>Save</button>' });
+  $('[data-c]', m.foot).onclick = m.close;
+  $('[data-s]', m.foot).onclick = async () => {
+    const overrides = Object.fromEntries($$('select[data-p]', m.body).filter((x) => x.value).map((x) => [x.dataset.p, x.value]));
+    try { await api.put(`/users/${u.id}/permissions`, { overrides }); toast('Permissions saved', 'ok'); m.close(); } catch (e) { fail(e); }
+  };
+}
+
+/* ---------- Settings ---------- */
+PAGES.settings = {
+  title: 'Settings', icon: '⚙', perm: 'settings.manage', group: 'Admin',
+  async render(view) {
+    const s = await api.get('/settings');
+    const f = (name, label, type = 'text', extra = '') => `<label>${label}<input name="${name}" type="${type}" value="${esc(s[name])}" ${extra}></label>`;
+    view.innerHTML = `<form class="grid halves" id="sf">
+      <div class="card"><h2>Business details</h2><div class="form-grid" style="margin-top:12px">
+        <div class="full">${f('business_name', 'Business name', 'text', 'required')}</div><div class="full">${f('business_address', 'Address')}</div>
+        ${f('business_phone', 'Phone')}${f('business_email', 'Email')}
+        ${f('business_tin', 'TIN (ZIMRA Tax Identification No.)')}${f('business_vat', 'VAT registration number')}
+        <div class="full">${f('receipt_footer', 'Receipt footer message')}</div></div></div>
+      <div class="card"><h2>Currency, tax &amp; controls</h2><div class="form-grid" style="margin-top:12px">
+        ${f('zar_rate', '1 USD = ZAR', 'number', 'step="0.0001" min="0.0001" required')}${f('vat_rate', 'Default VAT rate %', 'number', 'step="0.01" min="0" max="100"')}
+        ${f('max_cashier_discount_pct', 'Max discount % (users without the unlimited-discount permission)', 'number', 'step="0.01" min="0" max="100"')}
+        <label class="check" style="align-self:end"><input type="checkbox" name="allow_negative_stock" ${s.allow_negative_stock === '1' ? 'checked' : ''}> Allow selling below zero stock</label>
+        ${f('fiscal_device_serial', 'Fiscal device serial no.')}${f('fiscal_day', 'Current fiscal day')}
+        <div class="full help">The ZAR rate is applied to every sale at the moment of payment and printed on receipts. Fiscal fields appear on tax invoices.</div></div></div>
+      <div style="grid-column:1/-1"><button class="btn primary" type="submit">Save settings</button></div></form>`;
+    $('#sf', view).addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(e.target));
+      body.allow_negative_stock = e.target.elements.allow_negative_stock.checked ? '1' : '0';
+      try { session.settings = await api.put('/settings', body); document.dispatchEvent(new Event('settings-changed')); toast('Settings saved', 'ok'); } catch (err) { fail(err); }
+    });
+  },
+};

@@ -1,0 +1,8 @@
+node_modules
+data
+.claude
+.directory
+.env
+installer/.cache
+installer/.build
+installer/dist

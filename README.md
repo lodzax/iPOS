@@ -1,0 +1,62 @@
+# Inventory & POS
+
+Inventory management system with an integrated Point of Sale for Zimbabwean retail: USD and ZAR cash, EcoCash / OneMoney / InnBucks mobile money, 80mm receipts and A4 fiscal tax invoices.
+
+Node.js · Express · SQLite (`better-sqlite3`) · PDFKit · vanilla JS front end (no build step).
+
+## Run it
+
+```bash
+npm install
+npm start            # http://localhost:3000
+```
+
+On first start an `admin` account is created with a **random password printed in the console** (you must change it at first sign-in). Set `ADMIN_PASSWORD` to choose one instead.
+
+> `better-sqlite3` is a native module. If your npm blocks install scripts (npm ≥ 12 does by default) run `npm rebuild better-sqlite3` or approve it with `npm install-scripts approve better-sqlite3`.
+
+Optional demo data (products, customers, suppliers, two weeks of sales and demo logins `admin/admin123`, `manager/manager123`, `cashier/cashier123`):
+
+```bash
+npm run seed         # only on an empty database; change the passwords afterwards
+npm test             # 50 end-to-end API checks on a throw-away database
+```
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `PORT` / `HOST` | `3000` / `0.0.0.0` | Listen address |
+| `DATA_DIR` | `./data` | SQLite database and session secret live here — **back this folder up** |
+| `JWT_SECRET` | auto-generated in `data/.secret` | Session signing key |
+| `ADMIN_PASSWORD` | random, printed once | Initial admin password |
+| `TRUST_PROXY` | off | Set to `1` behind nginx/Caddy so secure cookies work over HTTPS |
+| `TZ` | system | Timestamps use server local time; set it to `Africa/Harare` |
+
+Run behind an HTTPS reverse proxy in production (session cookies become `Secure` automatically when the request is HTTPS).
+
+## What's in it
+
+- **Dashboard** – today/month sales, profit, stock value, low-stock count, 14-day chart, payment mix, top products.
+- **POS** – barcode/SKU scan or live product search, category chips, customer lookup/quick-add, discounts ($ or %), hold/recall sales, split tender, change calculation, `F2` search, `F9` charge.
+  - Payment methods: **Cash USD**, **Cash ZAR** (converted at the configured rate), **EcoCash**, **OneMoney**, **InnBucks**. Mobile-money lines require the payer's number and the transaction reference and cannot exceed the amount due; change is only given from cash (in USD).
+  - **Receipts**: 80mm thermal-friendly print view and PDF. **Fiscal tax invoices**: issued once per sale with sequential `FT-` numbers, buyer TIN/VAT, VAT breakdown, verification code and QR; A4 print view and PDF.
+- **POS sessions & Z reports** – a cashier must open a session (with a USD/ZAR cash float) before selling and closes it by counting the drawer. Every close generates an immutable **Z end-of-day report** (`Z-000001`…): sales, discounts, VAT by rate, payments by method, change given, expected vs counted cash and variances; printable (80mm) and PDF. A session **closes automatically 24 hours after it opened** (checked on every request and once a minute) and still produces a Z report, marked "auto-closed" with cash left uncounted. An interim **X report** can be printed any time while open. Sales in a closed session can no longer be voided. Browse all sessions under **Z Reports**.
+- **Inventory** – products (SKU, barcode, cost, VAT-inclusive price, per-product VAT rate, reorder level), categories, stock adjustments (add / remove / set to counted), full stock-movement ledger, purchase orders and goods receiving:
+  - **Purchase orders** – draft → ordered → partial → received, with expected delivery date (overdue dates highlighted), PO PDF, a detail view showing ordered/received/outstanding per line and every receipt against it, **close short** for orders that will never be completed, and **Order low-stock items**, which drafts one PO per supplier from products at/below reorder level (net of stock already on order).
+  - **Goods receiving** – every receipt creates a numbered **Goods Received Note** (`GRN-000001`) with supplier invoice/delivery-note reference, notes, and a printable PDF with signature lines. Receive partially against a PO (over-receiving is refused), or receive **directly without a PO**. The unit cost actually invoiced can be overridden and becomes the product's current cost. Receipts post `purchase` movements to the stock ledger.
+- **People** – customers (TIN/VAT, purchase history) and suppliers (products supplied, order history).
+- **Reports (PDF)** – stock valuation, low stock/reorder, product list, stock movements, sales, sales by product (with profit), payments/cash-up, purchase orders, goods received, customers, suppliers, categories, users. Date and dimension filters; every table also has its own **PDF** button that exports exactly what is filtered on screen.
+- **Every table** has live search, filters, column sorting, page-size selector and pagination, all server-side so it scales to large catalogues.
+- **Roles & permissions** – 25 granular permissions (POS, discounts, voids, fiscal invoices, seeing other users' sales/sessions, product/stock/purchase/receiving management, customers, suppliers, reports, dashboard financials). Administrators edit the **Manager** and **Cashier** role permissions on the *Roles & Permissions* page and can **grant or deny individual permissions per user** from the Users page (changes take effect on the user's next request). The defaults reproduce the previous behaviour. Administrators always have everything, and user management, settings and permission management are admin-only and cannot be delegated, so nobody can lock themselves out or escalate privileges. The UI hides what a user cannot do and the API enforces it. Passwords are bcrypt-hashed, sessions are HttpOnly SameSite=Strict cookies, login is rate-limited, CSP is enforced.
+
+## Money & tax rules
+
+- Prices are stored in USD and are VAT-inclusive; VAT per line = `total × rate ÷ (100 + rate)`. Cart discounts are spread pro-rata across lines before VAT is computed. All totals are recalculated on the server — the browser is never trusted.
+- Amounts are stored as 2-decimal numbers rounded at each calculation step.
+- Set the ZAR rate, business TIN/VAT number and fiscal device details under **Settings**. Invoices cannot be issued until a business TIN is set.
+
+## Important limitations
+
+- **Fiscal compliance.** This produces a fiscal-style tax invoice (sequential numbering, TIN/VAT, VAT breakdown, verification code/QR) but it is **not connected to ZIMRA's fiscalisation system (FDMS) or a certified fiscal device**. If your business must fiscalise through ZIMRA, integrate your fiscal device/service at `issueInvoice()` in `src/sales.js` before relying on these invoices legally. For that reason, sales with an issued invoice cannot be voided (issue a credit note through your fiscal system).
+- **Mobile money** is recorded manually: the cashier confirms the payment on the customer's phone/SMS and enters the reference. No EcoCash/OneMoney/InnBucks merchant API is called; add that at the payment step if you have merchant credentials.
+- No refunds/returns workflow beyond voiding un-invoiced sales; no multi-branch stock.
+- SQLite fits a single store/server. Back up `DATA_DIR` regularly (the database runs in WAL mode; copy while the app is stopped or use `sqlite3 inventory.db ".backup file"`).

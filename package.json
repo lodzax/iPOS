@@ -1,0 +1,25 @@
+{
+  "name": "inventory-pos",
+  "version": "1.0.0",
+  "description": "Inventory Management System with Point of Sale (USD/ZAR cash, EcoCash, OneMoney, InnBucks), receipts and fiscal tax invoices",
+  "main": "server.js",
+  "private": true,
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node server.js",
+    "seed": "node src/seed.js",
+    "reset-admin": "node src/reset-admin.js",
+    "test": "node test/smoke.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "better-sqlite3": "^11.10.0",
+    "cookie-parser": "^1.4.7",
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.1.0",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "pdfkit": "^0.20.2",
+    "qrcode": "^1.5.4"
+  }
+}

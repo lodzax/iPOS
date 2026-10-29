@@ -1,0 +1,360 @@
+'use strict';
+/* Point of Sale screen. Prices/tax are shown for convenience only; the server recalculates everything. */
+
+PAGES.pos = {
+  title: 'Point of Sale', icon: '⌨', perm: 'pos.sell', group: 'Sales',
+  async render(view) {
+    const sess = await api.get('/session/current');
+    return sess ? posScreen(view, sess) : openSessionScreen(view);
+  },
+};
+
+function openSessionScreen(view) {
+  view.innerHTML = `<form class="card" style="max-width:480px;margin:6vh auto;display:flex;flex-direction:column;gap:14px">
+    <h2>Open POS session</h2>
+    <p class="muted" style="margin:0">Count the cash in your drawer and enter the opening float. A session closes automatically after 24 hours, and a Z end-of-day report is generated whenever it closes.</p>
+    <div class="form-grid"><label>Opening float (USD)<input name="float_usd" type="number" min="0" step="0.01" value="0"></label>
+      <label>Opening float (ZAR)<input name="float_zar" type="number" min="0" step="0.01" value="0"></label></div>
+    <div class="error hidden"></div><button class="btn primary lg" type="submit">Open session &amp; start selling</button></form>`;
+  const f = $('form', view);
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try { await api.post('/session/open', { float_usd: f.float_usd.value, float_zar: f.float_zar.value }); route(); } catch (err) { const b = $('.error', f); b.textContent = err.message; b.classList.remove('hidden'); }
+  });
+}
+
+async function posScreen(view, sess) {
+    const S = {
+      cart: [], customer: null, discMode: 'amt', discVal: 0, q: '', cat: '', page: 1, pages: 1, total: 0,
+    };
+    const LIMIT = 40;
+    const HELD_KEY = 'pos_held_' + session.user.id;
+    const cats = await lookup('categories', true);
+    const rate = () => Number(session.settings.zar_rate) || 1;
+
+    view.innerHTML = `<div class="sess-bar"><span><b>Session #${sess.id}</b> · opened ${esc(fmt.dt(sess.opened_at))} · ${esc(sess.cashier)} · auto-closes in <b id="cd"></b></span>
+      <span><button class="btn small" id="xrep">X report</button> <button class="btn small danger" id="endsess">Close session</button></span></div>
+      <div class="pos">
+      <section class="pos-left">
+        <div class="pos-search"><input id="q" type="search" placeholder="Scan barcode or search products (F2)…" autocomplete="off" aria-label="Search products">
+          <button class="btn" id="held">Held (<span id="heldN">0</span>)</button></div>
+        <div class="chips" id="chips"></div>
+        <div class="products" id="grid"></div>
+        <div class="pos-pager"><span id="pinfo"></span><span><button class="btn small" id="pprev">‹ Prev</button> <button class="btn small" id="pnext">Next ›</button></span></div>
+      </section>
+      <section class="pos-right"><div class="cart">
+        <div class="cart-top"><div id="custBox"></div></div>
+        <div class="cart-lines" id="lines"></div>
+        <div class="cart-sum">
+          <div class="row"><span>Subtotal</span><b id="sSub"></b></div>
+          ${has('pos.discount') ? '<div class="row"><span>Discount</span><span class="disc"><select id="dMode"><option value="amt">$</option><option value="pct">%</option></select><input id="dVal" type="number" min="0" step="0.01" placeholder="0.00"></span></div>' : ''}
+          <div class="row muted small"><span>VAT included</span><span id="sTax"></span></div>
+          <div class="row grand"><span>Total</span><span id="sTot"></span></div>
+          <div class="row muted"><span id="zarLbl"></span><b id="sZar"></b></div>
+        </div>
+        <div class="cart-actions"><button class="btn" id="hold">Hold</button><button class="btn danger" id="clear">Clear</button><button class="btn primary lg" id="charge">Charge (F9)</button></div>
+      </div></section></div>`;
+    document.body.classList.add('pos-mode');
+
+    const discount = () => {
+      const sub = subtotal();
+      const v = Math.max(Number(S.discVal) || 0, 0);
+      return Math.min(round2(S.discMode === 'pct' ? (sub * v) / 100 : v), sub);
+    };
+    const subtotal = () => round2(S.cart.reduce((a, l) => a + l.price * l.qty, 0));
+    const total = () => round2(subtotal() - discount());
+    const taxOf = () => {
+      const sub = subtotal(); const d = discount();
+      return round2(S.cart.reduce((a, l) => { const g = l.price * l.qty; const net = g - (sub ? d * (g / sub) : 0); return a + (net * l.tax_rate) / (100 + l.tax_rate); }, 0));
+    };
+
+    /* ----- product grid ----- */
+    const loadProducts = async () => {
+      const p = new URLSearchParams({ active: 1, limit: LIMIT, page: S.page, sort: 'name' });
+      if (S.q) p.set('q', S.q);
+      if (S.cat) p.set('category_id', S.cat);
+      try {
+        const d = await api.get('/data/products?' + p);
+        S.pages = d.pages; S.page = d.page; S.total = d.total;
+        $('#grid', view).innerHTML = d.rows.length ? d.rows.map((r) => `<button class="pcard" data-id="${r.id}" ${r.stock <= 0 ? 'disabled' : ''}>
+          <span class="n">${esc(r.name)}</span><span class="p">${fmt.money(r.price)}</span>
+          <span class="s ${r.status === 'ok' ? '' : r.status}">${r.stock <= 0 ? 'Out of stock' : `${fmt.num(r.stock)} ${esc(r.unit)}`}</span></button>`).join('') : '<p class="muted">No products found.</p>';
+        S.rows = d.rows;
+        $('#pinfo', view).textContent = `${d.total} product${d.total === 1 ? '' : 's'} · page ${d.page}/${d.pages}`;
+        $('#pprev', view).disabled = d.page <= 1; $('#pnext', view).disabled = d.page >= d.pages;
+      } catch (e) { fail(e); }
+    };
+    const reloadProducts = debounce(() => { S.page = 1; loadProducts(); }, 200);
+
+    $('#chips', view).innerHTML = [{ id: '', name: 'All' }, ...cats].map((c) => `<button class="chip ${c.id === '' ? 'on' : ''}" data-c="${c.id}">${esc(c.name)}</button>`).join('');
+    $('#chips', view).addEventListener('click', (e) => {
+      const b = e.target.closest('[data-c]'); if (!b) return;
+      S.cat = b.dataset.c; $$('.chip', view).forEach((c) => c.classList.toggle('on', c === b)); S.page = 1; loadProducts();
+    });
+    $('#pprev', view).onclick = () => { S.page--; loadProducts(); };
+    $('#pnext', view).onclick = () => { S.page++; loadProducts(); };
+    $('#grid', view).addEventListener('click', (e) => {
+      const b = e.target.closest('.pcard'); if (!b) return;
+      addProduct(S.rows.find((r) => r.id === Number(b.dataset.id)));
+    });
+
+    const q = $('#q', view);
+    q.addEventListener('input', () => { S.q = q.value.trim(); reloadProducts(); });
+    q.addEventListener('keydown', async (e) => {
+      if (e.key !== 'Enter' || !q.value.trim()) return;
+      e.preventDefault();
+      try { addProduct(await api.get('/pos/scan?code=' + encodeURIComponent(q.value.trim()))); q.value = ''; S.q = ''; loadProducts(); }
+      catch {
+        if (S.total === 1 && S.rows[0]) { addProduct(S.rows[0]); q.value = ''; S.q = ''; loadProducts(); } else toast('No exact match — pick from the list', 'error');
+      }
+    });
+
+    /* ----- cart ----- */
+    function addProduct(p) {
+      if (!p) return;
+      const ex = S.cart.find((l) => l.product_id === p.id);
+      const nextQty = (ex ? ex.qty : 0) + 1;
+      if (session.settings.allow_negative_stock !== '1' && nextQty > p.stock) return toast(`Only ${fmt.num(p.stock)} of ${p.name} in stock`, 'error');
+      if (ex) ex.qty = nextQty; else S.cart.push({ product_id: p.id, name: p.name, sku: p.sku, price: p.price, tax_rate: p.tax_rate, stock: p.stock, qty: 1 });
+      drawCart();
+    }
+    function drawCart() {
+      $('#lines', view).innerHTML = S.cart.length ? S.cart.map((l, i) => `<div class="line"><div class="nm">${esc(l.name)}</div><div class="tot">${fmt.money(l.price * l.qty)}</div>
+        <div class="qty"><button data-d="${i}" data-by="-1" aria-label="Decrease">−</button><input type="number" min="0.001" step="any" value="${l.qty}" data-q="${i}" aria-label="Quantity"><button data-d="${i}" data-by="1" aria-label="Increase">+</button>
+          <span class="muted small">× ${fmt.money(l.price)}</span></div><div class="right"><button class="btn small ghost danger" data-rm="${i}" aria-label="Remove">✕</button></div></div>`).join('')
+        : '<div class="empty-cart">Cart is empty.<br>Scan a barcode or tap a product.</div>';
+      drawTotals();
+    }
+    function drawTotals() {
+      $('#sSub', view).textContent = fmt.money(subtotal());
+      $('#sTax', view).textContent = fmt.money(taxOf());
+      $('#sTot', view).textContent = fmt.money(total());
+      $('#zarLbl', view).textContent = `ZAR @ ${fmt.num(rate())}`;
+      $('#sZar', view).textContent = fmt.zar(total() * rate());
+      $('#charge', view).disabled = !S.cart.length;
+    }
+    $('#lines', view).addEventListener('click', (e) => {
+      const d = e.target.closest('[data-d]'), rm = e.target.closest('[data-rm]');
+      if (d) {
+        const l = S.cart[Number(d.dataset.d)]; const n = l.qty + Number(d.dataset.by);
+        if (n <= 0) S.cart.splice(Number(d.dataset.d), 1);
+        else if (session.settings.allow_negative_stock !== '1' && n > l.stock) toast(`Only ${fmt.num(l.stock)} in stock`, 'error');
+        else l.qty = n;
+        drawCart();
+      }
+      if (rm) { S.cart.splice(Number(rm.dataset.rm), 1); drawCart(); }
+    });
+    $('#lines', view).addEventListener('change', (e) => {
+      const i = e.target.dataset.q; if (i === undefined) return;
+      const l = S.cart[Number(i)]; const n = Number(e.target.value);
+      if (!(n > 0)) S.cart.splice(Number(i), 1);
+      else if (session.settings.allow_negative_stock !== '1' && n > l.stock) { toast(`Only ${fmt.num(l.stock)} in stock`, 'error'); }
+      else l.qty = n;
+      drawCart();
+    });
+    if ($('#dMode', view)) {
+      $('#dMode', view).onchange = (e) => { S.discMode = e.target.value; drawTotals(); };
+      $('#dVal', view).oninput = (e) => { S.discVal = e.target.value; drawTotals(); };
+    }
+
+    /* ----- customer picker ----- */
+    function drawCustomer() {
+      const box = $('#custBox', view);
+      if (S.customer) {
+        box.innerHTML = `<div class="list-row" style="border:0;padding:0"><span><b>${esc(S.customer.name)}</b> <span class="muted small">${esc(S.customer.phone || '')}</span></span><button class="btn small" id="cclr">Change</button></div>`;
+        $('#cclr', box).onclick = () => { S.customer = null; drawCustomer(); };
+        return;
+      }
+      const ta = typeahead({
+        placeholder: 'Customer (optional) — search name or phone…', render: (c) => `${esc(c.name)} <span class="muted small">${esc(c.phone || '')}</span>`,
+        fetch: async (t) => (await api.get(`/data/customers?q=${encodeURIComponent(t)}&active=1&limit=6`)).rows,
+        onPick: (c) => { S.customer = c; drawCustomer(); },
+      });
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;gap:6px';
+      ta.el.style.flex = '1';
+      const nw = document.createElement('button');
+      nw.className = 'btn'; nw.textContent = '+ New'; nw.onclick = () => formModal({
+        title: 'New customer', values: { active: 1 },
+        fields: [{ name: 'name', label: 'Name', required: true, full: true }, { name: 'phone', label: 'Phone' }, { name: 'email', label: 'Email', type: 'email' }, { name: 'tin', label: 'TIN' }, { name: 'vat_number', label: 'VAT number' }, { name: 'address', label: 'Address', full: true }],
+        onSubmit: async (v) => { S.customer = await api.post('/customers', v); drawCustomer(); },
+      });
+      row.append(ta.el, nw); box.replaceChildren(row);
+    }
+
+    /* ----- hold / recall ----- */
+    const held = () => { try { return JSON.parse(localStorage.getItem(HELD_KEY) || '[]'); } catch { return []; } };
+    const saveHeld = (h) => { try { localStorage.setItem(HELD_KEY, JSON.stringify(h)); } catch { /* storage unavailable */ } $('#heldN', view).textContent = h.length; };
+    $('#hold', view).onclick = () => {
+      if (!S.cart.length) return;
+      saveHeld([...held(), { at: new Date().toLocaleTimeString(), cart: S.cart, customer: S.customer, discMode: S.discMode, discVal: S.discVal }]);
+      resetSale(); toast('Sale held', 'ok');
+    };
+    $('#held', view).onclick = () => {
+      const h = held();
+      if (!h.length) return toast('No held sales');
+      const m = modal({ title: 'Held sales', footer: false, body: h.map((x, i) => `<div class="list-row"><span>${esc(x.at)} · ${x.cart.length} item(s) · ${esc(x.customer ? x.customer.name : 'Walk-in')}</span>
+        <span><button class="btn small primary" data-r="${i}">Recall</button> <button class="btn small danger" data-x="${i}">Delete</button></span></div>`).join('') });
+      m.body.addEventListener('click', (e) => {
+        const r = e.target.closest('[data-r]'), x = e.target.closest('[data-x]');
+        if (r) {
+          if (S.cart.length) return toast('Hold or clear the current sale first', 'error');
+          const [it] = h.splice(Number(r.dataset.r), 1); saveHeld(h);
+          Object.assign(S, { cart: it.cart, customer: it.customer, discMode: it.discMode, discVal: it.discVal });
+          if ($('#dMode', view)) { $('#dMode', view).value = S.discMode; $('#dVal', view).value = S.discVal || ''; } drawCustomer(); drawCart(); m.close();
+        }
+        if (x) { h.splice(Number(x.dataset.x), 1); saveHeld(h); m.close(); }
+      });
+    };
+    $('#clear', view).onclick = async () => { if (S.cart.length && await confirmDialog({ title: 'Clear sale', message: 'Remove all items from the cart?', confirmLabel: 'Clear', danger: true })) resetSale(); };
+    function resetSale() {
+      Object.assign(S, { cart: [], customer: null, discVal: 0, discMode: 'amt' });
+      if ($('#dVal', view)) { $('#dVal', view).value = ''; $('#dMode', view).value = 'amt'; } drawCustomer(); drawCart(); q.focus();
+    }
+
+    /* ----- payment ----- */
+    $('#charge', view).onclick = openPayment;
+    async function openPayment() {
+      if (!S.cart.length) return;
+      const due = total();
+      const maxPct = Number(session.settings.max_cashier_discount_pct) || 0;
+      if (!has('pos.discount_unlimited') && subtotal() > 0 && (discount() / subtotal()) * 100 > maxPct + 1e-9) return toast(`Your maximum discount is ${maxPct}%`, 'error');
+      const pays = [];
+      let method = 'cash_usd';
+      const paidUsd = () => round2(pays.reduce((a, p) => a + p.usd, 0));
+      const remaining = () => round2(Math.max(due - paidUsd(), 0));
+      const changeUsd = () => round2(Math.max(paidUsd() - due, 0));
+      const cashUsd = () => round2(pays.filter((p) => METHODS[p.method].cash).reduce((a, p) => a + p.usd, 0));
+
+      const body = document.createElement('div');
+      body.innerHTML = `
+        <div class="pay-summary"><div class="row"><span>Amount due</span><span class="big">${fmt.money(due)}</span></div><div class="row muted"><span>ZAR equivalent @ ${fmt.num(rate())}</span><b>${fmt.zar(due * rate())}</b></div></div>
+        <div class="pay-methods" id="pm">${Object.entries(METHODS).map(([k, m]) => `<button type="button" data-m="${k}" class="${k === method ? 'on' : ''}">${m.label}</button>`).join('')}</div>
+        <form id="pf"><div class="form-grid">
+          <label><span id="amtLbl">Amount tendered (USD)</span><input id="amt" type="number" step="0.01" min="0.01" inputmode="decimal" autocomplete="off"></label>
+          <div id="mobFields" class="hidden" style="display:contents">
+            <label>Customer mobile number<input id="phone" inputmode="tel" placeholder="0771234567"></label>
+            <label class="full">Transaction reference / confirmation code<input id="ref" placeholder="From the payment confirmation SMS"></label>
+          </div>
+          <div class="full" id="quick"></div>
+        </div><div class="error hidden" id="perr" style="margin-top:10px"></div><button class="btn block" type="submit" style="margin-top:10px">Add payment</button></form>
+        <div id="plist" style="margin-top:12px"></div><div class="pay-summary" id="psum"></div>`;
+      const m = modal({ title: 'Payment', size: 'mid', body, footer: '<button class="btn" data-c>Back to cart</button><button class="btn primary lg" data-done disabled>Complete sale</button>' });
+      const $b = (s) => $(s, body);
+      const doneBtn = $('[data-done]', m.foot);
+      $('[data-c]', m.foot).onclick = m.close;
+      const err = (t) => { const e = $b('#perr'); e.textContent = t || ''; e.classList.toggle('hidden', !t); };
+
+      const setMethod = (k) => {
+        method = k; const mm = METHODS[k];
+        $$('#pm button', body).forEach((b) => b.classList.toggle('on', b.dataset.m === k));
+        $b('#amtLbl').textContent = `Amount tendered (${mm.currency})`;
+        $b('#mobFields').classList.toggle('hidden', !mm.mobile); $b('#mobFields').style.display = mm.mobile ? 'contents' : 'none';
+        const rem = remaining();
+        const exact = mm.currency === 'ZAR' ? Math.ceil(rem * rate() * 100 - 1e-6) / 100 : rem;
+        const denoms = mm.currency === 'ZAR' ? [20, 50, 100, 200] : mm.cash ? [1, 5, 10, 20, 50, 100] : [];
+        $b('#quick').innerHTML = rem > 0 ? `<button type="button" class="btn small primary" data-fill="${exact}">Exact ${mm.currency === 'ZAR' ? fmt.zar(exact) : fmt.money(exact)}</button> ` +
+          denoms.map((d) => `<button type="button" class="btn small" data-fill="${d}">${mm.currency === 'ZAR' ? 'R' : '$'}${d}</button>`).join(' ') : '';
+        $b('#amt').value = rem > 0 ? exact : '';
+        $b('#amt').focus(); $b('#amt').select();
+      };
+      $b('#pm').addEventListener('click', (e) => { const b = e.target.closest('[data-m]'); if (b) { err(''); setMethod(b.dataset.m); } });
+      $b('#quick').addEventListener('click', (e) => { const b = e.target.closest('[data-fill]'); if (b) { $b('#amt').value = b.dataset.fill; $b('#amt').focus(); } });
+
+      const refresh = () => {
+        $b('#plist').innerHTML = pays.map((p, i) => `<div class="list-row"><span>${esc(METHODS[p.method].label)}${p.reference ? ` <span class="muted small">${esc(p.reference)}</span>` : ''}</span>
+          <span><b>${p.currency === 'ZAR' ? fmt.zar(p.amount) : fmt.money(p.amount)}</b>${p.currency === 'ZAR' ? ` <span class="muted small">(${fmt.money(p.usd)})</span>` : ''} <button class="btn small ghost danger" data-rm="${i}">✕</button></span></div>`).join('');
+        const rem = remaining(), ch = changeUsd();
+        $b('#psum').innerHTML = `<div class="row"><span>Paid</span><b>${fmt.money(paidUsd())}</b></div>
+          <div class="row ${rem > 0 ? '' : 'muted'}"><span>Remaining</span><b class="${rem > 0 ? 'big' : ''}">${fmt.money(rem)} <span class="muted small">/ ${fmt.zar(rem * rate())}</span></b></div>
+          ${ch > 0 ? `<div class="row"><span>Change due (USD)</span><b class="big" style="color:var(--ok)">${fmt.money(ch)}</b></div>` : ''}`;
+        doneBtn.disabled = !(rem <= 0.005 && pays.length);
+        setMethod(method);
+      };
+      $b('#plist').addEventListener('click', (e) => { const r = e.target.closest('[data-rm]'); if (r) { pays.splice(Number(r.dataset.rm), 1); err(''); refresh(); } });
+
+      $b('#pf').addEventListener('submit', (e) => {
+        e.preventDefault(); err('');
+        const mm = METHODS[method];
+        const amount = round2(Number($b('#amt').value));
+        if (!(amount > 0)) return err('Enter the amount tendered');
+        const usd = round2(mm.currency === 'ZAR' ? amount / rate() : amount);
+        const p = { method, currency: mm.currency, amount, usd };
+        if (mm.mobile) {
+          p.phone = $b('#phone').value.trim(); p.reference = $b('#ref').value.trim();
+          if (!/^\+?\d{9,13}$/.test(p.phone.replace(/[\s()-]/g, ''))) return err('Enter a valid mobile number');
+          if (!p.reference) return err('Enter the transaction reference');
+          if (usd > remaining() + 0.005) return err('Mobile money cannot exceed the amount due — no change can be given');
+        }
+        if (remaining() <= 0.005) return err('The sale is already fully paid');
+        pays.push(p);
+        if (mm.mobile) { $b('#phone').value = ''; $b('#ref').value = ''; }
+        refresh();
+        if (!doneBtn.disabled) doneBtn.focus();
+      });
+
+      doneBtn.onclick = async () => {
+        if (changeUsd() > 0.005 && cashUsd() + 0.005 < changeUsd()) return err('Change cannot be given from mobile money');
+        doneBtn.disabled = true; doneBtn.textContent = 'Processing…';
+        try {
+          const res = await api.post('/sales', {
+            customer_id: S.customer ? S.customer.id : null, discount: discount(),
+            items: S.cart.map((l) => ({ product_id: l.product_id, qty: l.qty })),
+            payments: pays.map((p) => ({ method: p.method, amount: p.amount, phone: p.phone, reference: p.reference })),
+          });
+          m.close(); saleComplete(res);
+        } catch (e2) { err(e2.message); doneBtn.disabled = false; doneBtn.textContent = 'Complete sale'; }
+      };
+      refresh();
+    }
+
+    function saleComplete(res) {
+      const body = document.createElement('div');
+      body.innerHTML = `<div class="change-box"><div>Sale ${esc(res.number)} complete</div><div class="big">${fmt.money(res.total)}</div></div>
+        ${res.change_usd > 0 ? `<div class="pay-summary"><div class="row"><span>Change to give (USD)</span><span class="big">${fmt.money(res.change_usd)}</span></div><div class="row muted"><span>ZAR equivalent</span><b>${fmt.zar(res.change_usd * rate())}</b></div></div>` : ''}
+        <div class="grid halves" style="margin-top:14px">
+          <button class="btn lg" data-p="r">🖨 Print receipt</button>${has('sales.invoice') ? '<button class="btn lg" data-p="i">Fiscal tax invoice</button>' : '<span></span>'}
+          <button class="btn" data-p="rp">Receipt PDF</button><button class="btn" data-p="v">View sale</button></div>`;
+      const m = modal({ title: 'Sale complete', body, footer: '<button class="btn primary lg" data-new>New sale (Enter)</button>' });
+      const done = () => { m.close(); resetSale(); loadProducts(); };
+      $('[data-new]', m.foot).onclick = done;
+      $('[data-new]', m.foot).focus();
+      body.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-p]'); if (!b) return;
+        const k = b.dataset.p;
+        if (k === 'r') openDoc(`/sales/${res.id}/receipt.html?print=1`);
+        if (k === 'rp') openDoc(`/sales/${res.id}/receipt.pdf`);
+        if (k === 'i') invoiceFlow(res.id);
+        if (k === 'v') showSale(res.id);
+      });
+      // resetting after the modal closes by any route (Esc / backdrop) keeps the cart from being resold
+      const obs = new MutationObserver(() => { if (!m.el.isConnected) { obs.disconnect(); if (S.cart.length) done(); } });
+      obs.observe($('#modalRoot'), { childList: true });
+    }
+
+    /* ----- keyboard shortcuts ----- */
+    const onKey = (e) => {
+      if (!view.isConnected) return document.removeEventListener('keydown', onKey);
+      if ($$('.overlay').length) return;
+      if (e.key === 'F2') { e.preventDefault(); q.focus(); q.select(); }
+      if (e.key === 'F9') { e.preventDefault(); openPayment(); }
+    };
+    document.addEventListener('keydown', onKey);
+
+    saveHeld(held());
+    drawCustomer(); drawCart(); loadProducts(); q.focus();
+
+    /* ----- session bar: countdown to the 24h auto-close, X report, close ----- */
+    const deadline = Date.now() + sess.remaining_sec * 1000;
+    const tick = () => {
+      if (!view.isConnected) return clearInterval(timer);
+      const left = Math.max(Math.floor((deadline - Date.now()) / 1000), 0);
+      $('#cd', view).textContent = `${Math.floor(left / 3600)}h ${String(Math.floor((left % 3600) / 60)).padStart(2, '0')}m`;
+      $('.sess-bar', view).classList.toggle('warn', left < 3600);
+      if (left === 0) { clearInterval(timer); toast('Session reached 24 hours and was closed automatically. A Z report was generated.', 'error'); setTimeout(route, 1500); }
+    };
+    const timer = setInterval(tick, 15000);
+    tick();
+    $('#xrep', view).onclick = () => openDoc(`/session/${sess.id}/z.html?print=1`);
+    $('#endsess', view).onclick = () => closeSessionForm(sess.id, () => route());
+}
