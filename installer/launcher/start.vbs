@@ -38,7 +38,11 @@ Function ServerIsUp(thePort)
   On Error GoTo 0
 End Function
 
-silent = (WScript.Arguments.Count > 0 And LCase(WScript.Arguments(0)) = "/background")
+' VBScript's And does not short-circuit, so test the argument count in its own statement first
+silent = False
+If WScript.Arguments.Count > 0 Then
+  If LCase(WScript.Arguments(0)) = "/background" Then silent = True
+End If
 port = ReadPort()
 
 If Not ServerIsUp(port) Then
