@@ -64,9 +64,16 @@ function clean(spec, body) {
   return out;
 }
 
+const crypto = require('crypto');
+/** Random password that is easy to read aloud and type: no I/l/1/O/0 look-alikes and no punctuation. */
+function friendlyPassword(len = 12) {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  return Array.from({ length: len }, () => alphabet[crypto.randomInt(alphabet.length)]).join('');
+}
+
 const asyncH = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 const fmtMoney = (n) =>
   Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-module.exports = { HttpError, round2, esc, clean, asyncH, fmtMoney };
+module.exports = { friendlyPassword, HttpError, round2, esc, clean, asyncH, fmtMoney };

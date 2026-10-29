@@ -5,7 +5,7 @@ const rateLimit = require('express-rate-limit');
 const crypto = require('crypto');
 const fs = require('fs');
 const { db, getSecret } = require('./db');
-const { HttpError, clean, asyncH } = require('./util');
+const { HttpError, clean, asyncH, friendlyPassword } = require('./util');
 const perms = require('./perms');
 
 const SECRET = getSecret();
@@ -41,7 +41,7 @@ const requirePerm = (...need) => (req, res, next) =>
 
 function ensureAdmin() {
   if (db.prepare('SELECT COUNT(*) c FROM users').get().c > 0) return;
-  const pwd = process.env.ADMIN_PASSWORD || crypto.randomBytes(9).toString('base64url');
+  const pwd = process.env.ADMIN_PASSWORD || friendlyPassword();
   db.prepare("INSERT INTO users(username,full_name,password_hash,role,must_change) VALUES ('admin','Administrator',?,'admin',?)")
     .run(bcrypt.hashSync(pwd, 11), process.env.ADMIN_PASSWORD ? 0 : 1);
   if (!process.env.ADMIN_PASSWORD && process.env.INITIAL_PASSWORD_FILE) {
