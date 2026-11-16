@@ -102,6 +102,7 @@ class DataTable {
       case 'num': return fmt.num(v);
       case 'pct': return fmt.num(v) + '%';
       case 'datetime': return esc(fmt.dt(v));
+      case 'default': return v ? '<span class="badge ok">Default</span>' : '<span class="muted">—</span>';
       case 'active': return `<span class="badge ${v ? 'active' : 'inactive'}">${v ? 'Active' : 'Inactive'}</span>`;
       case 'status': return `<span class="badge ${esc(v)}">${esc(v)}</span>`;
       case 'method': return esc((METHODS[v] || {}).label || v);

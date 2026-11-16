@@ -23,6 +23,7 @@ app.use(helmet({
     },
   },
 }));
+app.use('/api/import', express.json({ limit: '12mb' })); // CSV product lists
 app.use(express.json({ limit: '200kb' }));
 app.use(cookieParser());
 app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });

@@ -157,6 +157,38 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   step('session older than 24h auto-closes and produces a Z report');
   await ok('POST', '/api/session/open', { float_usd: 0 });
 
+  const login = async (u, pw) => { await ok('POST', '/api/auth/logout'); cookie = ''; return ok('POST', '/api/auth/login', { username: u, password: pw }); };
+  // CSV product import + price lists
+  const csvText = ['SKU,Product,Category,Unit,Cost Price,Selling Price',
+    'T1,Renamed Test Product 1,test cat,each,5,11.5', 'IMP-1,"_x0002_Widget, large",Brand New Cat,each,1.00,2.30',
+    'IMP-2,Widget small,BRAND NEW CAT,box,0.5,1.15', 'imp-1,Duplicate of IMP-1,Brand New Cat,each,1,2', 'IMP-3,Bad price,Brand New Cat,each,1,abc',
+    ',No sku,Brand New Cat,each,1,2', 'IMP-4,Free item,Other Cat,,0,0', 'TOTAL,2 product(s),,,,'].join('\r\n');
+  const pv = await ok('POST', '/api/import/products/preview', { csv: csvText, filename: 't.csv', options: { vat_rate: 15 } });
+  assert.deepStrictEqual([pv.counts.valid, pv.counts.create, pv.counts.update, pv.counts.skipped, pv.counts.warnings], [4, 3, 1, 4, 1]);
+  assert.strictEqual(pv.categories.new.length, 2); assert.strictEqual(pv.categories.existing[0].name, 'Test Cat'); // case-insensitive match
+  assert.ok(pv.skipped.some((x) => /Duplicate/.test(x.reason)) && pv.skipped.some((x) => /Summary/.test(x.reason))); step('import preview: footer/duplicate/bad rows skipped, categories matched case-insensitively');
+  await fail('POST', '/api/import/products', { csv: 'Name,Qty\nA,1' }, 400); step('file without SKU/price columns is rejected');
+  const imp1 = await ok('POST', '/api/import/products', { csv: csvText, filename: 't.csv', options: { price_list_name: 'List A', vat_rate: 15 } });
+  assert.strictEqual(imp1.created, 3); assert.strictEqual(imp1.categories_created, 2); assert.strictEqual(imp1.is_default, true);
+  const widget = (await ok('GET', '/api/data/products?q=IMP-1')).rows[0];
+  assert.strictEqual(widget.name, 'Widget, large'); assert.strictEqual(widget.price, 2.3); assert.strictEqual(widget.tax_rate, 15); assert.strictEqual(widget.stock, 0); assert.strictEqual(widget.unit, 'each');
+  const t1 = (await ok('GET', '/api/data/products?q=T1&limit=1')).rows[0]; assert.strictEqual(t1.price, 11.5); assert.strictEqual(t1.name, 'Renamed Test Product 1'); assert.ok(t1.stock >= 0); step('import creates products, updates existing by SKU, cleans names, never touches stock');
+  const cats = (await ok('GET', '/api/data/categories?q=Cat&limit=50')).rows.map((c) => c.name); assert.ok(cats.includes('Brand New Cat') && cats.filter((c) => /^test cat$/i.test(c)).length === 1); step('categories created from the Category column');
+  await fail('POST', '/api/import/products', { csv: csvText, options: { price_list_name: 'list a' } }, 409); step('duplicate price list name refused');
+  const imp2 = await ok('POST', '/api/import/products', { csv: csvText, filename: 't2.csv', options: { price_list_name: 'List B (ex VAT)', prices_include_vat: false, vat_rate: 15, make_default: false } });
+  assert.strictEqual(imp2.is_default, false); assert.strictEqual((await ok('GET', '/api/data/products?q=IMP-1')).rows[0].price, 2.3); step('non-default list leaves product prices untouched');
+  await ok('POST', `/api/price-lists/${imp2.price_list_id}/default`); assert.strictEqual((await ok('GET', '/api/data/products?q=IMP-1')).rows[0].price, 2.65); // 2.30 + 15%
+  await fail('DELETE', `/api/price-lists/${imp2.price_list_id}`, null, 400);
+  await ok('POST', `/api/price-lists/${imp1.price_list_id}/default`); assert.strictEqual((await ok('GET', '/api/data/products?q=IMP-1')).rows[0].price, 2.3);
+  await ok('DELETE', `/api/price-lists/${imp2.price_list_id}`); step('switching the default price list re-prices products; default list cannot be deleted');
+  await ok('PUT', `/api/products/${widget.id}`, { sku: 'IMP-1', name: 'Widget, large', price: 3, cost: 1, tax_rate: 15, category_id: widget.category_id, unit: 'each' });
+  const li = await ok('GET', `/api/data/price_list_items?price_list_id=${imp1.price_list_id}&q=IMP-1`); assert.strictEqual(li.rows[0].price, 3); step('hand-editing a product updates the default price list');
+  const lp = await call('GET', `/api/data/price_list_items/pdf?price_list_id=${imp1.price_list_id}`, null, { raw: true }); assert.strictEqual(Buffer.from(await lp.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
+  assert.strictEqual((await ok('GET', '/api/data/price_lists')).rows[0].is_default, 1); step('price list tables + PDF export');
+  await ok('POST', '/api/users', { username: 'impc', full_name: 'Import Cashier', role: 'cashier', password: 'Cashier#123' });
+  await login('impc', 'Cashier#123'); await fail('POST', '/api/import/products/preview', { csv: csvText }, 403); await fail('POST', `/api/price-lists/${imp1.price_list_id}/default`, {}, 403); step('importing and price list changes need products.manage');
+  await login('admin', 'Admin#12345');
+
   // roles
   await ok('POST', '/api/users', { username: 'till1', full_name: 'Till One', role: 'cashier', password: 'Cashier#123' });
   await ok('POST', '/api/auth/logout'); cookie = '';
@@ -168,7 +200,6 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   d = await ok('GET', '/api/data/sales'); assert.strictEqual(d.total, 0); step("cashier sees only own sales");
 
   // permissions management
-  const login = async (u, pw) => { await ok('POST', '/api/auth/logout'); cookie = ''; return ok('POST', '/api/auth/login', { username: u, password: pw }); };
   const me = await ok('GET', '/api/auth/me'); assert.ok(me.permissions.includes('pos.sell') && !me.permissions.includes('stock.adjust'));
   await fail('GET', '/api/permissions', null, 403); await fail('PUT', '/api/permissions/roles/cashier', { permissions: [] }, 403); step('cashier cannot manage permissions; /me lists permissions');
   await login('admin', 'Admin#12345');

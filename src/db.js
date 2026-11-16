@@ -190,6 +190,24 @@ CREATE TABLE IF NOT EXISTS user_permissions (
 );
 `);
 
+db.exec(`
+CREATE TABLE IF NOT EXISTS price_lists (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  source TEXT,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (${NOW})
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_one_default_price_list ON price_lists(is_default) WHERE is_default = 1;
+CREATE TABLE IF NOT EXISTS price_list_items (
+  price_list_id INTEGER NOT NULL REFERENCES price_lists(id) ON DELETE CASCADE,
+  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  cost REAL NOT NULL, price REAL NOT NULL,
+  PRIMARY KEY (price_list_id, product_id)
+);
+`);
+
 const DEFAULT_SETTINGS = {
   business_name: 'My Business (Pvt) Ltd',
   business_address: '1 Main Street, Harare, Zimbabwe',

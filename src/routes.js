@@ -10,6 +10,7 @@ const render = require('./render');
 const sessions = require('./session');
 const zreport = require('./zreport');
 const receiving = require('./receiving');
+const importer = require('./importer');
 
 const api = express.Router();
 const P = requirePerm;
@@ -106,8 +107,16 @@ crud('/products', 'products', {
   after(pid, d, req, created) {
     const opening = Number(req.body.opening_stock);
     if (created && opening > 0) moveStock({ productId: pid, type: 'opening', qty: opening, note: 'Opening stock', userId: req.user.id });
+    importer.syncDefaultList(pid, d.cost, d.price);   // hand edits keep the default price list in step
   },
 });
+
+/* ---------- product / price list import ---------- */
+const importOpts = (b) => ({ ...(b.options || {}), filename: b.filename });
+api.post('/import/products/preview', P('products.manage'), (req, res) => res.json(importer.preview(req.body.csv, importOpts(req.body))));
+api.post('/import/products', P('products.manage'), (req, res) => res.status(201).json(importer.importProducts(req.body.csv, importOpts(req.body), req.user)));
+api.post('/price-lists/:id/default', P('products.manage'), (req, res) => res.json({ products_updated: importer.setDefault(id(req)) }));
+api.delete('/price-lists/:id', P('products.manage'), (req, res) => { importer.deleteList(id(req)); res.json({ deleted: true }); });
 
 /* ---------- lookups for dropdowns ---------- */
 api.get('/lookup/:what', (req, res) => {
@@ -115,6 +124,7 @@ api.get('/lookup/:what', (req, res) => {
     categories: 'SELECT id, name FROM categories ORDER BY name',
     suppliers: 'SELECT id, name FROM suppliers WHERE active = 1 ORDER BY name',
     users: 'SELECT id, full_name AS name FROM users ORDER BY full_name',
+    price_lists: 'SELECT id, name FROM price_lists ORDER BY is_default DESC, name',
   };
   if (!map[req.params.what]) throw new HttpError(404, 'Unknown lookup');
   res.json(db.prepare(map[req.params.what]).all());

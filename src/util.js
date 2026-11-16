@@ -5,7 +5,8 @@ class HttpError extends Error {
   }
 }
 
-const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+// toPrecision(12) strips binary noise first, so 2.3 * 1.15 (= 2.6449999999999996) rounds to 2.65 like a calculator would
+const round2 = (n) => Math.round(Number((Number(n) * 100).toPrecision(12))) / 100;
 
 const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);

@@ -207,7 +207,7 @@ PAGES.products = {
   title: 'Products', icon: '▤', perm: 'products.view', group: 'Inventory',
   render(view) {
     const el = section(view, '<div class="card-head"><h2>Products</h2><div id="addWrap"></div></div><div id="t"></div>');
-    if (has('products.manage')) $('#addWrap', el).innerHTML = '<button class="btn primary" id="add">+ New product</button>';
+    if (has('products.manage')) $('#addWrap', el).innerHTML = '<button class="btn" id="imp">Import product list</button> <button class="btn primary" id="add">+ New product</button>';
     const t = new DataTable($('#t', el), {
       dataset: 'products', searchPlaceholder: 'Search SKU, barcode, name, category…',
       filters: [catFilter(), supFilter(), { param: 'status', label: 'Stock', options: STATUS.product }, { param: 'active', label: 'State', options: STATUS.active }],
@@ -229,6 +229,11 @@ PAGES.products = {
     });
     const add = $('#add', el);
     if (add) add.onclick = () => productForm().then(() => watchClose(t));
+    if ($('#imp', el)) $('#imp', el).onclick = () => importModal(() => { lookup('categories', true); t.reload(); });
+    api.get('/data/price_lists?limit=1&sort=is_default&dir=desc').then((d) => {
+      const l = d.rows[0];
+      if (l && l.is_default) $('.card-head h2', el).insertAdjacentHTML('afterend', `<div class="muted small">Default price list: <b>${esc(l.name)}</b> · <a href="#/pricelists">manage</a></div>`);
+    }).catch(() => {});
   },
 };
 // reload a table when the topmost modal closes
@@ -255,6 +260,124 @@ function productHistory(p) {
   const m = modal({ title: `Stock history — ${p.name}`, size: 'wide', body: '<div id="h"></div>', footer: false });
   new DataTable($('#h', m.body), { dataset: 'movements', params: { product_id: p.id }, filters: [{ param: 'type', label: 'Type', options: STATUS.move }, ...dateFilters()], pageSize: 10 });
 }
+
+/* ---------- Product list import & price lists ---------- */
+function importModal(onDone) {
+  let csv = '', filename = '';
+  const body = document.createElement('div');
+  const m = modal({ title: 'Import product list (CSV)', size: 'wide', body, footer: '' });
+  const foot = (html) => { m.foot.innerHTML = html; };
+
+  const stepOptions = (prev = {}) => {
+    body.innerHTML = `<p class="muted" style="margin-top:0">Upload a CSV with the columns <b>SKU, Product, Category, Unit, Cost Price, Selling Price</b>. Products are matched on SKU: new SKUs are created, existing ones are updated. The file becomes a named <b>price list</b>, and the <b>Category</b> column creates any missing categories.</p>
+      <div class="form-grid">
+        <label class="full">CSV file *<input type="file" id="f" accept=".csv,text/csv,.txt"></label>
+        <label class="full">Price list name *<input id="n" maxlength="120" value="${esc(prev.name || '')}" placeholder="e.g. PLM Price List Nov 2026"></label>
+        <label class="full">Selling prices in the file<select id="v">
+          <option value="inc"${prev.exclusive ? '' : ' selected'}>already include VAT (use them as they are)</option>
+          <option value="exc"${prev.exclusive ? ' selected' : ''}>exclude VAT (add VAT on top)</option></select>
+          <div class="help">The POS shows and charges VAT-inclusive prices. Pick carefully: a 15% mistake changes every price.</div></label>
+        <label>VAT rate for new products (%)<input id="r" type="number" min="0" max="100" step="0.01" value="${esc(prev.vat ?? session.settings.vat_rate ?? 15)}"></label><span></span>
+        <label class="check full"><input type="checkbox" id="d" ${prev.makeDefault === false ? '' : 'checked'}> Make this the default price list (its prices are applied to the products now)</label>
+        <label class="check full"><input type="checkbox" id="u" ${prev.update === false ? '' : 'checked'}> Update the name, category and unit of existing products that match by SKU</label>
+      </div><div class="error hidden" id="e" style="margin-top:12px"></div>`;
+    foot('<button class="btn" data-c>Cancel</button><button class="btn primary" data-p disabled>Preview import</button>');
+    const file = $('#f', body), name = $('#n', body), go = $('[data-p]', m.foot), err = $('#e', body);
+    $('[data-c]', m.foot).onclick = m.close;
+    file.onchange = () => {
+      const f = file.files[0];
+      go.disabled = !f;
+      if (f) { filename = f.name; if (!name.value) name.value = f.name.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' '); }
+    };
+    go.onclick = async () => {
+      err.classList.add('hidden');
+      if (!name.value.trim()) { err.textContent = 'Give the price list a name'; err.classList.remove('hidden'); return; }
+      go.disabled = true; go.textContent = 'Reading…';
+      try {
+        csv = await file.files[0].text();
+        const opt = { name: name.value.trim(), exclusive: $('#v', body).value === 'exc', vat: $('#r', body).value, makeDefault: $('#d', body).checked, update: $('#u', body).checked };
+        const pv = await api.post('/import/products/preview', { csv, filename, options: { prices_include_vat: !opt.exclusive, vat_rate: opt.vat } });
+        stepPreview(pv, opt);
+      } catch (e) { err.textContent = e.message; err.classList.remove('hidden'); go.disabled = false; go.textContent = 'Preview import'; }
+    };
+  };
+
+  const stepPreview = (pv, opt) => {
+    const c = pv.counts;
+    const chips = (list, cls) => list.map((x) => `<span class="badge ${cls}" style="margin:2px 4px 2px 0">${esc(x.name)} · ${x.count}</span>`).join('');
+    body.innerHTML = `
+      <div class="grid kpis" style="margin-bottom:12px">
+        <div class="card kpi"><div class="label">Ready to import</div><div class="value">${c.valid.toLocaleString()}</div><div class="sub">of ${pv.file_rows.toLocaleString()} rows</div></div>
+        <div class="card kpi"><div class="label">New products</div><div class="value">${c.create.toLocaleString()}</div><div class="sub">start with 0 stock</div></div>
+        <div class="card kpi"><div class="label">Existing, changed</div><div class="value">${c.update.toLocaleString()}</div><div class="sub">${c.same.toLocaleString()} unchanged</div></div>
+        <div class="card kpi"><div class="label">Skipped</div><div class="value" style="color:${c.skipped ? 'var(--warn)' : 'inherit'}">${c.skipped}</div><div class="sub">${c.warnings} warning(s)</div></div>
+      </div>
+      <p style="margin:0 0 6px"><b>${pv.categories.new.length}</b> new categor${pv.categories.new.length === 1 ? 'y' : 'ies'} will be created${pv.categories.existing.length ? `, ${pv.categories.existing.length} existing will be reused` : ''}:</p>
+      <div style="max-height:96px;overflow:auto;margin-bottom:10px">${chips(pv.categories.new, 'ordered')}${chips(pv.categories.existing, 'ok')}</div>
+      ${pv.similar.length ? `<div class="error" style="background:var(--warn-bg);color:var(--warn);margin-bottom:10px"><b>Possible duplicate categories:</b> ${pv.similar.map((p) => `“${esc(p[0])}” and “${esc(p[1])}”`).join('; ')}. They will be imported as written; fix the spelling in the file first if they are the same.</div>` : ''}
+      <div class="error" style="background:var(--info-bg);color:var(--info);margin-bottom:10px">Prices: file prices are treated as <b>${pv.exclusive ? `VAT-exclusive; ${esc(pv.vat_rate)}% VAT is added` : 'VAT-inclusive; used as they are'}</b>. New products get a VAT rate of ${esc(pv.vat_rate)}%. The file has no stock quantities, so the POS can't sell these items until stock is received (or you allow selling below zero stock in Settings).</div>
+      <h3 style="margin:10px 0 4px">Sample</h3>
+      <div class="table-wrap"><table class="dt"><thead><tr><th>SKU</th><th>Product</th><th>Category</th><th class="num">Cost</th><th class="num">File price</th><th class="num">Price used</th><th>Action</th></tr></thead><tbody>
+        ${pv.sample.map((r) => `<tr><td>${esc(r.sku)}</td><td>${esc(r.name)}</td><td>${esc(r.category)}</td><td class="num">${fmt.money(r.cost)}</td><td class="num">${fmt.money(r.file_price)}</td><td class="num"><b>${fmt.money(r.price)}</b></td><td><span class="badge ${r.action === 'create' ? 'ok' : r.action === 'update' ? 'low' : ''}">${r.action === 'create' ? 'new' : r.action === 'update' ? 'update' : 'same'}</span></td></tr>`).join('')}</tbody></table></div>
+      ${(pv.skipped.length || pv.warnings.length) ? `<details style="margin-top:12px"><summary style="cursor:pointer;font-weight:600">Skipped rows and warnings (${pv.skipped.length + pv.warnings.length})</summary>
+        <div class="table-wrap" style="margin-top:8px;max-height:220px;overflow:auto"><table class="dt"><thead><tr><th>Line</th><th>SKU</th><th>Issue</th></tr></thead><tbody>
+        ${pv.skipped.map((s) => `<tr><td>${s.line}</td><td>${esc(s.sku)}</td><td><span class="badge out">skipped</span> ${esc(s.reason)}</td></tr>`).join('')}
+        ${pv.warnings.map((s) => `<tr><td>${s.line}</td><td>${esc(s.sku)}</td><td><span class="badge low">warning</span> ${esc(s.msg)}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
+      <div class="error hidden" id="e" style="margin-top:12px"></div>`;
+    foot(`<button class="btn" data-b>Back</button><button class="btn primary lg" data-i ${c.valid ? '' : 'disabled'}>Import ${c.valid.toLocaleString()} products as “${esc(opt.name)}”</button>`);
+    $('[data-b]', m.foot).onclick = () => stepOptions(opt);
+    const go = $('[data-i]', m.foot);
+    go.onclick = async () => {
+      go.disabled = true; go.textContent = 'Importing…';
+      try {
+        const r = await api.post('/import/products', { csv, filename, options: { price_list_name: opt.name, prices_include_vat: !opt.exclusive, vat_rate: opt.vat, make_default: opt.makeDefault, update_existing: opt.update } });
+        stepDone(r);
+        if (onDone) onDone();
+      } catch (e) { const b = $('#e', body); b.textContent = e.message; b.classList.remove('hidden'); go.disabled = false; go.textContent = `Import ${c.valid.toLocaleString()} products`; }
+    };
+  };
+
+  const stepDone = (r) => {
+    body.innerHTML = `<div class="change-box"><div>Import complete</div><div class="big">${r.total.toLocaleString()} products</div></div>
+      <dl class="kv"><dt>Price list</dt><dd><b>${esc(r.name)}</b> ${r.is_default ? '<span class="badge ok">default</span>' : ''}</dd>
+        <dt>New products</dt><dd>${r.created.toLocaleString()}</dd><dt>Updated</dt><dd>${r.updated.toLocaleString()} <span class="muted small">(${r.unchanged.toLocaleString()} unchanged)</span></dd>
+        <dt>Categories created</dt><dd>${r.categories_created}</dd><dt>Skipped rows</dt><dd>${r.skipped}</dd></dl>
+      <p class="muted">New products have <b>0 stock</b>. Receive stock under Goods Receiving, or tick “Allow selling below zero stock” in Settings, before selling them at the POS.</p>`;
+    foot('<a class="btn" href="#/pricelists" data-x>View price lists</a><a class="btn" href="#/categories" data-x>View categories</a><button class="btn primary" data-ok>Done</button>');
+    $$('[data-x]', m.foot).forEach((a) => a.addEventListener('click', m.close));
+    $('[data-ok]', m.foot).onclick = m.close;
+  };
+
+  stepOptions();
+}
+
+PAGES.pricelists = {
+  title: 'Price Lists', icon: '$', perm: 'products.view', group: 'Inventory',
+  render(view) {
+    const manage = has('products.manage');
+    const el = section(view, `<div class="card-head"><div><h2>Price lists</h2><div class="muted small">The <b>default</b> price list sets the cost and selling prices used by the POS. Import a CSV from the Products page to add a list; switching the default re-prices every product in that list.</div></div>${manage ? '<button class="btn primary" id="imp">Import product list</button>' : ''}</div><div id="t"></div>`);
+    const t = new DataTable($('#t', el), {
+      dataset: 'price_lists', searchPlaceholder: 'Search price lists…',
+      cell: { name: (v) => `<b>${esc(v)}</b>`, is_default: (v) => (v ? '<span class="badge ok">Default</span>' : '<span class="muted">—</span>') },
+      actions: (r) => btn('view', 'View items') + (manage && !r.is_default ? btn('default', 'Make default') + btn('del', 'Delete', 'danger') : ''),
+      onAction: async (act, r) => {
+        if (act === 'view') {
+          const m = modal({ title: `Price list — ${r.name}`, size: 'wide', body: '<div id="h"></div>', footer: false });
+          new DataTable($('#h', m.body), { dataset: 'price_list_items', params: { price_list_id: r.id }, filters: [catFilter()], searchPlaceholder: 'Search SKU, product, category…' });
+        }
+        if (act === 'default' && await confirmDialog({ title: 'Change default price list', message: `Make "${r.name}" the default? Cost and selling prices of the ${r.items.toLocaleString()} products in it will replace their current prices.`, confirmLabel: 'Make default' })) {
+          const res = await api.post(`/price-lists/${r.id}/default`).catch(fail);
+          if (res) { toast(`${res.products_updated.toLocaleString()} product prices applied`, 'ok'); t.reload(); }
+        }
+        if (act === 'del' && await confirmDialog({ title: 'Delete price list', message: `Delete "${r.name}"? Product prices are not changed.`, confirmLabel: 'Delete', danger: true })) {
+          const res = await api.del(`/price-lists/${r.id}`).catch(fail);
+          if (res) { toast('Price list deleted', 'ok'); t.reload(); }
+        }
+      },
+    });
+    if (manage) $('#imp', el).onclick = () => importModal(() => t.reload());
+  },
+};
 
 /* ---------- Simple CRUD pages ---------- */
 function crudPage({ key, title, icon, group, perm, writePerm, delPerm = writePerm, endpoint, dataset, fields, filters = [], search, cell = {}, singular, extraActions, size }) {

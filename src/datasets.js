@@ -84,6 +84,34 @@ const datasets = {
       { key: 'reference', label: 'Reference', w: 1.2 }, { key: 'user', label: 'User', w: 1.2 },
     ],
   },
+  price_lists: {
+    title: 'Price Lists', perm: 'products.view', orderBy: 'is_default', orderDir: 'DESC',
+    sql: `SELECT l.id, l.name, l.source, l.is_default, l.created_at, u.full_name AS created_by,
+                 (SELECT COUNT(*) FROM price_list_items i WHERE i.price_list_id = l.id) AS items
+          FROM price_lists l LEFT JOIN users u ON u.id = l.created_by`,
+    search: ['name', 'source', 'created_by'], filters: {},
+    columns: [
+      { key: 'name', label: 'Price list', w: 2.4 }, { key: 'source', label: 'Imported from', w: 2.4 }, { key: 'items', label: 'Products', type: 'int', w: 0.9 },
+      { key: 'created_at', label: 'Created', type: 'datetime', w: 1.5 }, { key: 'created_by', label: 'By', w: 1.3 }, { key: 'is_default', label: 'Default', type: 'default', w: 0.8 },
+    ],
+  },
+  price_list_items: {
+    title: 'Price List Items', perm: 'products.view', orderBy: 'sku',
+    build(q) {
+      const lid = Number(q.price_list_id) || (db.prepare('SELECT id FROM price_lists WHERE is_default = 1').get() || {}).id || 0;
+      return {
+        consumed: ['price_list_id'], params: [lid],
+        sql: `SELECT p.id, p.sku, p.name AS product, c.name AS category, p.category_id, p.unit, i.cost, i.price, p.tax_rate,
+                     CASE WHEN i.price > 0 THEN ROUND((i.price - i.cost) * 100.0 / i.price, 1) END AS margin
+              FROM price_list_items i JOIN products p ON p.id = i.product_id LEFT JOIN categories c ON c.id = p.category_id WHERE i.price_list_id = ?`,
+      };
+    },
+    search: ['sku', 'product', 'category'], filters: { category_id: (v) => ['category_id = ?', v] },
+    columns: [
+      { key: 'sku', label: 'SKU', w: 1.2 }, { key: 'product', label: 'Product', w: 3 }, { key: 'category', label: 'Category', w: 1.4 }, { key: 'unit', label: 'Unit', w: 0.6 },
+      { key: 'cost', label: 'Cost', type: 'money', w: 1 }, { key: 'price', label: 'Price', type: 'money', w: 1 }, { key: 'margin', label: 'Margin %', type: 'num', w: 0.8 },
+    ],
+  },
   categories: {
     title: 'Categories', perm: 'products.view', orderBy: 'name',
     sql: `SELECT c.id, c.name, c.description, COUNT(p.id) AS products FROM categories c LEFT JOIN products p ON p.category_id = c.id GROUP BY c.id`,

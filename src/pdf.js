@@ -20,6 +20,7 @@ function fmtCell(col, v) {
     case 'num': return num(v);
     case 'pct': return `${num(v)}%`;
     case 'active': return v ? 'Active' : 'Inactive';
+    case 'default': return v ? 'Default' : '';
     case 'method': return METHOD_LABELS[v] || v;
     case 'status': return pretty(v);
     default: return String(v);
