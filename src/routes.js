@@ -257,7 +257,8 @@ const loadPo = (pid) => {
                          FROM purchase_orders o JOIN suppliers s ON s.id = o.supplier_id WHERE o.id = ?`).get(pid);
   if (!po) throw new HttpError(404, 'Purchase order not found');
   po.items = db.prepare(`SELECT i.*, p.sku, p.name, p.unit FROM purchase_items i JOIN products p ON p.id = i.product_id WHERE po_id = ? ORDER BY i.id`).all(pid);
-  po.receipts = db.prepare('SELECT id, number, received_at, supplier_ref, total FROM goods_receipts WHERE po_id = ? ORDER BY id').all(pid);
+  po.receipts = db.prepare("SELECT id, number, received_at, supplier_ref, total FROM goods_receipts WHERE po_id = ? AND status = 'posted' ORDER BY id").all(pid);
+  po.drafts = db.prepare("SELECT id, number, received_at, total FROM goods_receipts WHERE po_id = ? AND status = 'draft' ORDER BY id").all(pid);
   return po;
 };
 api.get('/purchases/open', P('purchases.view'), (req, res) => res.json(db.prepare(`SELECT o.id, o.number, o.supplier_id, s.name AS supplier, o.total FROM purchase_orders o JOIN suppliers s ON s.id = o.supplier_id
@@ -317,7 +318,17 @@ api.post('/purchases/:id/cancel', P('purchases.manage'), (req, res) => {
 /* ---------- goods receiving ---------- */
 api.get('/receipts/:id', P('purchases.view'), (req, res) => res.json(receiving.loadReceipt(id(req))));
 api.get('/receipts/:id/pdf', P('purchases.view'), (req, res) => receiving.grnPdf(res, receiving.loadReceipt(id(req))));
-api.post('/receipts', P('purchases.receive'), (req, res) => res.status(201).json(receiving.receiveGoods(req.body || {}, req.user)));
+api.post('/receipts', P('purchases.receive'), (req, res) => {
+  const b = req.body || {};
+  res.status(201).json(b.draft ? receiving.saveDraft(b, req.user) : receiving.receiveGoods(b, req.user));
+});
+// drafts: update, complete (post) or delete. A draft never changes stock or the purchase order until posted.
+api.put('/receipts/:id', P('purchases.receive'), (req, res) => res.json(receiving.saveDraft(req.body || {}, req.user, id(req))));
+api.post('/receipts/:id/post', P('purchases.receive'), (req, res) => {
+  const b = req.body && Array.isArray(req.body.items) ? req.body : receiving.draftAsBody(id(req));
+  res.json(receiving.receiveGoods(b, req.user, id(req)));
+});
+api.delete('/receipts/:id', P('purchases.receive'), (req, res) => { receiving.deleteDraft(id(req)); res.json({ deleted: true }); });
 
 /* ---------- settings ---------- */
 const SETTING_KEYS = {

@@ -177,6 +177,9 @@ CREATE TABLE IF NOT EXISTS grn_items (
   qty REAL NOT NULL, cost REAL NOT NULL
 );
 `);
+if (!db.prepare('PRAGMA table_info(goods_receipts)').all().some((c) => c.name === 'status')) {
+  db.exec("ALTER TABLE goods_receipts ADD COLUMN status TEXT NOT NULL DEFAULT 'posted'");   // 'draft' = saved but stock not yet received
+}
 for (const [col, ddl] of [['expected_date', 'TEXT'], ['short_closed', 'INTEGER NOT NULL DEFAULT 0']]) {
   if (!db.prepare('PRAGMA table_info(purchase_orders)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE purchase_orders ADD COLUMN ${col} ${ddl}`);
 }

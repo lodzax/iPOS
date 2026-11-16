@@ -15,71 +15,114 @@ function loadReceipt(id) {
   return g;
 }
 
-/**
- * Receive stock, optionally against a purchase order. Creates a GRN, raises stock, and updates unit cost to the
- * cost actually invoiced. body: { po_id?, supplier_id?, supplier_ref?, notes?, items:[{ po_item_id?, product_id?, qty, cost? }] }
- */
-function receiveGoods(body, user) {
+/** Validate a receipt body and turn it into lines. Used for both drafts and final receipts. */
+function prepare(body) {
   const items = Array.isArray(body.items) ? body.items : [];
   if (!items.length) throw new HttpError(400, 'Add at least one item to receive');
-  return db.transaction(() => {
-    let po = null;
-    let supplierId;
-    if (body.po_id) {
-      po = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(body.po_id);
-      if (!po) throw new HttpError(404, 'Purchase order not found');
-      if (!['draft', 'ordered', 'partial'].includes(po.status)) throw new HttpError(400, `Purchase order ${po.number} is ${po.status} and cannot be received`);
-      supplierId = po.supplier_id;
-    } else {
-      supplierId = Number(body.supplier_id);
-      if (!db.prepare('SELECT 1 FROM suppliers WHERE id = ?').get(supplierId)) throw new HttpError(400, 'Choose a supplier');
-    }
+  let po = null;
+  let supplierId;
+  if (body.po_id) {
+    po = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(body.po_id);
+    if (!po) throw new HttpError(404, 'Purchase order not found');
+    if (!['draft', 'ordered', 'partial'].includes(po.status)) throw new HttpError(400, `Purchase order ${po.number} is ${po.status} and cannot be received`);
+    supplierId = po.supplier_id;
+  } else {
+    supplierId = Number(body.supplier_id);
+    if (!db.prepare('SELECT 1 FROM suppliers WHERE id = ?').get(supplierId)) throw new HttpError(400, 'Choose a supplier');
+  }
 
-    const lines = [];
-    const seenPoItems = new Set();
-    for (const it of items) {
-      const qty = Number(it.qty);
-      if (!Number.isFinite(qty) || qty < 0) throw new HttpError(400, 'Invalid quantity');
-      if (qty === 0) continue;
-      const hasCost = it.cost !== undefined && it.cost !== null && it.cost !== '';
-      let cost = hasCost ? Number(it.cost) : undefined;
-      let productId, poItem = null;
-      if (po) {
-        poItem = db.prepare('SELECT i.*, p.name FROM purchase_items i JOIN products p ON p.id = i.product_id WHERE i.id = ? AND i.po_id = ?').get(Number(it.po_item_id), po.id);
-        if (!poItem) throw new HttpError(400, 'Line does not belong to this purchase order');
-        if (seenPoItems.has(poItem.id)) throw new HttpError(400, 'Duplicate purchase order line');
-        seenPoItems.add(poItem.id);
-        const remaining = round3(poItem.qty - poItem.received_qty);
-        if (qty > remaining + 1e-9) throw new HttpError(400, `Cannot receive ${num(qty)} of ${poItem.name}: only ${num(remaining)} still outstanding`);
-        productId = poItem.product_id;
-        if (cost === undefined) cost = poItem.cost;
-      } else {
-        productId = Number(it.product_id);
-        if (!db.prepare('SELECT 1 FROM products WHERE id = ?').get(productId)) throw new HttpError(400, 'Unknown product');
-        if (cost === undefined) throw new HttpError(400, 'Enter the unit cost for every item');
-      }
-      if (!Number.isFinite(cost) || cost < 0) throw new HttpError(400, 'Invalid unit cost');
-      lines.push({ productId, poItem, qty, cost });
-    }
-    if (!lines.length) throw new HttpError(400, 'Enter a quantity for at least one item');
-
-    const number = nextNumber('grn', 'GRN-');
-    const total = round2(lines.reduce((a, l) => a + l.qty * l.cost, 0));
-    const gid = db.prepare('INSERT INTO goods_receipts(number,po_id,supplier_id,supplier_ref,notes,total,user_id) VALUES (?,?,?,?,?,?,?)')
-      .run(number, po ? po.id : null, supplierId, String(body.supplier_ref || '').trim().slice(0, 80) || null, String(body.notes || '').trim().slice(0, 500) || null, total, user.id).lastInsertRowid;
-    const ins = db.prepare('INSERT INTO grn_items(grn_id,product_id,po_item_id,qty,cost) VALUES (?,?,?,?,?)');
-    for (const l of lines) {
-      ins.run(gid, l.productId, l.poItem ? l.poItem.id : null, l.qty, l.cost);
-      moveStock({ productId: l.productId, type: 'purchase', qty: l.qty, reference: number, note: body.supplier_ref ? `Supplier ref ${String(body.supplier_ref).slice(0, 80)}` : null, userId: user.id });
-      db.prepare('UPDATE products SET cost = ? WHERE id = ?').run(l.cost, l.productId);
-      if (l.poItem) db.prepare('UPDATE purchase_items SET received_qty = received_qty + ? WHERE id = ?').run(l.qty, l.poItem.id);
-    }
+  const lines = [];
+  const seenPoItems = new Set();
+  for (const it of items) {
+    const qty = Number(it.qty);
+    if (!Number.isFinite(qty) || qty < 0) throw new HttpError(400, 'Invalid quantity');
+    if (qty === 0) continue;
+    const hasCost = it.cost !== undefined && it.cost !== null && it.cost !== '';
+    let cost = hasCost ? Number(it.cost) : undefined;
+    let productId, poItem = null;
     if (po) {
-      const open = db.prepare('SELECT COUNT(*) c FROM purchase_items WHERE po_id = ? AND received_qty < qty - 0.0000001').get(po.id).c;
-      db.prepare("UPDATE purchase_orders SET status = ?, received_at = datetime('now','localtime') WHERE id = ?").run(open ? 'partial' : 'received', po.id);
+      poItem = db.prepare('SELECT i.*, p.name FROM purchase_items i JOIN products p ON p.id = i.product_id WHERE i.id = ? AND i.po_id = ?').get(Number(it.po_item_id), po.id);
+      if (!poItem) throw new HttpError(400, 'Line does not belong to this purchase order');
+      if (seenPoItems.has(poItem.id)) throw new HttpError(400, 'Duplicate purchase order line');
+      seenPoItems.add(poItem.id);
+      const remaining = round3(poItem.qty - poItem.received_qty);
+      if (qty > remaining + 1e-9) throw new HttpError(400, `Cannot receive ${num(qty)} of ${poItem.name}: only ${num(remaining)} still outstanding`);
+      productId = poItem.product_id;
+      if (cost === undefined) cost = poItem.cost;
+    } else {
+      productId = Number(it.product_id);
+      if (!db.prepare('SELECT 1 FROM products WHERE id = ?').get(productId)) throw new HttpError(400, 'Unknown product');
+      if (cost === undefined) throw new HttpError(400, 'Enter the unit cost for every item');
+    }
+    if (!Number.isFinite(cost) || cost < 0) throw new HttpError(400, 'Invalid unit cost');
+    lines.push({ productId, poItem, qty, cost });
+  }
+  if (!lines.length) throw new HttpError(400, 'Enter a quantity for at least one item');
+  return { po, supplierId, lines };
+}
+
+function draftRow(draftId) {
+  const g = db.prepare('SELECT * FROM goods_receipts WHERE id = ?').get(draftId);
+  if (!g) throw new HttpError(404, 'Draft not found');
+  if (g.status !== 'draft') throw new HttpError(400, `${g.number} has already been received and can no longer be changed`);
+  return g;
+}
+
+/**
+ * Save a goods received note. status 'draft' stores it without touching stock or the purchase order;
+ * status 'posted' receives the stock, updates unit costs to what was invoiced and advances the PO.
+ * Pass draftId to update/complete an existing draft (it is given its final GRN number only when posted).
+ * body: { po_id?, supplier_id?, supplier_ref?, notes?, items:[{ po_item_id?, product_id?, qty, cost? }] }
+ */
+function saveReceipt(body, user, { status, draftId } = {}) {
+  return db.transaction(() => {
+    const existing = draftId ? draftRow(draftId) : null;
+    const { po, supplierId, lines } = prepare(body);
+    const total = round2(lines.reduce((a, l) => a + l.qty * l.cost, 0));
+    const ref = String(body.supplier_ref || '').trim().slice(0, 80) || null;
+    const notes = String(body.notes || '').trim().slice(0, 500) || null;
+    const number = status === 'posted' ? nextNumber('grn', 'GRN-') : existing ? existing.number : nextNumber('grn_draft', 'DRAFT-');
+
+    let gid;
+    if (existing) {
+      gid = existing.id;
+      db.prepare("UPDATE goods_receipts SET number=?, po_id=?, supplier_id=?, supplier_ref=?, notes=?, total=?, user_id=?, status=?, received_at=datetime('now','localtime') WHERE id=?")
+        .run(number, po ? po.id : null, supplierId, ref, notes, total, user.id, status, gid);
+      db.prepare('DELETE FROM grn_items WHERE grn_id = ?').run(gid);
+    } else {
+      gid = db.prepare('INSERT INTO goods_receipts(number,po_id,supplier_id,supplier_ref,notes,total,user_id,status) VALUES (?,?,?,?,?,?,?,?)')
+        .run(number, po ? po.id : null, supplierId, ref, notes, total, user.id, status).lastInsertRowid;
+    }
+    const ins = db.prepare('INSERT INTO grn_items(grn_id,product_id,po_item_id,qty,cost) VALUES (?,?,?,?,?)');
+    for (const l of lines) ins.run(gid, l.productId, l.poItem ? l.poItem.id : null, l.qty, l.cost);
+
+    if (status === 'posted') {
+      for (const l of lines) {
+        moveStock({ productId: l.productId, type: 'purchase', qty: l.qty, reference: number, note: ref ? `Supplier ref ${ref}` : null, userId: user.id });
+        db.prepare('UPDATE products SET cost = ? WHERE id = ?').run(l.cost, l.productId);
+        if (l.poItem) db.prepare('UPDATE purchase_items SET received_qty = received_qty + ? WHERE id = ?').run(l.qty, l.poItem.id);
+      }
+      if (po) {
+        const open = db.prepare('SELECT COUNT(*) c FROM purchase_items WHERE po_id = ? AND received_qty < qty - 0.0000001').get(po.id).c;
+        db.prepare("UPDATE purchase_orders SET status = ?, received_at = datetime('now','localtime') WHERE id = ?").run(open ? 'partial' : 'received', po.id);
+      }
     }
     return loadReceipt(gid);
   })();
+}
+
+const receiveGoods = (body, user, draftId) => saveReceipt(body, user, { status: 'posted', draftId });
+const saveDraft = (body, user, draftId) => saveReceipt(body, user, { status: 'draft', draftId });
+
+/** The stored contents of a draft, in the shape saveReceipt expects (for posting without re-sending the form). */
+function draftAsBody(draftId) {
+  const g = loadReceipt(draftId);
+  return { po_id: g.po_id, supplier_id: g.supplier_id, supplier_ref: g.supplier_ref, notes: g.notes, items: g.items.map((i) => ({ po_item_id: i.po_item_id, product_id: i.product_id, qty: i.qty, cost: i.cost })) };
+}
+
+function deleteDraft(draftId) {
+  draftRow(draftId);
+  db.prepare('DELETE FROM goods_receipts WHERE id = ?').run(draftId);   // items cascade
 }
 
 /** Stop waiting for the balance of a partially received order. */
@@ -112,7 +155,7 @@ function grnPdf(res, g) {
   const st = getSettings();
   const doc = new PDFDocument({ size: 'A4', margin: 40, info: { Title: `Goods Received Note ${g.number}` } });
   const left = 40, W = doc.page.width - 80, BRAND = '#1d4ed8', INK = '#1f2933', MUTED = '#6b7280';
-  doc.font('Helvetica-Bold').fontSize(17).fillColor(BRAND).text('GOODS RECEIVED NOTE', left, 40, { width: W, align: 'right' });
+  doc.font('Helvetica-Bold').fontSize(17).fillColor(g.status === 'draft' ? '#b45309' : BRAND).text(g.status === 'draft' ? 'GRN — DRAFT' : 'GOODS RECEIVED NOTE', left, 40, { width: W, align: 'right' });
   doc.font('Helvetica-Bold').fontSize(14).fillColor(INK).text(st.business_name, left, 40, { width: W / 2 });
   doc.font('Helvetica').fontSize(9).fillColor(MUTED).text(st.business_address || '', left, doc.y, { width: W / 2 });
   doc.fillColor(INK);
@@ -120,6 +163,7 @@ function grnPdf(res, g) {
     doc.font('Helvetica-Bold').fontSize(9).text(k, left + W / 2, 64 + i * 13, { width: 100 });
     doc.font('Helvetica').text(String(v), left + W / 2 + 100, 64 + i * 13, { width: W / 2 - 100, align: 'right' });
   });
+  if (g.status === 'draft') doc.font('Helvetica-Bold').fontSize(9).fillColor('#b45309').text('DRAFT - stock has NOT been received or updated.', left + W / 2, 130, { width: W / 2, align: 'right' });
   doc.y = 140;
   doc.font('Helvetica-Bold').fontSize(9).fillColor(INK).text('SUPPLIER', left, doc.y);
   doc.font('Helvetica').text(g.supplier_name);
@@ -154,4 +198,4 @@ function grnPdf(res, g) {
   sendPdf(res, `${g.number}.pdf`, doc);
 }
 
-module.exports = { receiveGoods, loadReceipt, closeShort, suggestOrders, grnPdf };
+module.exports = { receiveGoods, saveDraft, draftAsBody, deleteDraft, loadReceipt, closeShort, suggestOrders, grnPdf };

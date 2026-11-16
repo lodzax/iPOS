@@ -526,20 +526,35 @@ async function orderLowStock(table) {
   };
 }
 
-/** Receive stock against a purchase order (po given) or directly from a supplier. */
-async function receiveModal({ po = null, onDone }) {
+/**
+ * Receive stock against a purchase order (po given) or directly from a supplier. Can be saved as a draft
+ * (nothing changes in stock until it is received) and a saved draft can be reopened via `draft`.
+ */
+async function receiveModal({ po = null, draft = null, onDone }) {
+  if (draft && draft.po_id && !po) po = await api.get('/purchases/' + draft.po_id);
   const [sups, openPos] = po ? [[], []] : await Promise.all([lookup('suppliers', true), api.get('/purchases/open')]);
-  const lines = po ? po.items.map((i) => ({ po_item_id: i.id, product_id: i.product_id, label: `${i.sku} — ${i.name}`, ordered: i.qty, received: i.received_qty, out: Math.round((i.qty - i.received_qty) * 1000) / 1000, qty: Math.round((i.qty - i.received_qty) * 1000) / 1000, cost: i.cost })).filter((l) => l.out > 0) : [];
+  const r3 = (n) => Math.round(n * 1000) / 1000;
+  const drafted = new Map(draft ? draft.items.map((i) => [i.po_item_id, i]) : []);
+  let lines;
+  if (po) {
+    lines = po.items.map((i) => {
+      const out = r3(i.qty - i.received_qty), d = drafted.get(i.id);
+      return { po_item_id: i.id, product_id: i.product_id, label: `${i.sku} — ${i.name}`, ordered: i.qty, received: i.received_qty, out, qty: draft ? (d ? d.qty : 0) : out, cost: d ? d.cost : i.cost };
+    }).filter((l) => l.out > 0 || drafted.has(l.po_item_id));
+  } else {
+    lines = draft ? draft.items.map((i) => ({ product_id: i.product_id, label: `${i.sku} — ${i.name}`, qty: i.qty, cost: i.cost })) : [];
+  }
   const body = document.createElement('div');
-  body.innerHTML = `${po ? `<p style="margin-top:0">Receiving against <b>${esc(po.number)}</b> from <b>${esc(po.supplier_name)}</b>${po.expected_date ? ` <span class="muted">(expected ${esc(po.expected_date)})</span>` : ''}</p>` : ''}
+  body.innerHTML = `${draft ? `<p style="margin-top:0"><span class="badge draft">draft</span> <b>${esc(draft.number)}</b> <span class="muted small">saved ${esc(fmt.dt(draft.received_at))} · stock has not been received yet</span></p>` : ''}
+    ${po ? `<p style="margin-top:0">Receiving against <b>${esc(po.number)}</b> from <b>${esc(po.supplier_name)}</b>${po.expected_date ? ` <span class="muted">(expected ${esc(po.expected_date)})</span>` : ''}</p>` : ''}
     <div class="form-grid">
-      ${po ? '' : `<label>Against purchase order<select name="po"><option value="">Direct receipt (no purchase order)</option>${openPos.map((o) => `<option value="${o.id}">${esc(o.number)} — ${esc(o.supplier)}</option>`).join('')}</select></label>
-      <label>Supplier *<select name="supplier_id" required>${opts(sups).map((o) => `<option value="${o.value}">${esc(o.label)}</option>`).join('')}</select></label>`}
-      <label>Supplier invoice / delivery note no.<input name="supplier_ref" maxlength="80"></label><label>Notes<input name="notes" maxlength="500"></label></div>
+      ${po ? '' : `${draft ? '' : `<label>Against purchase order<select name="po"><option value="">Direct receipt (no purchase order)</option>${openPos.map((o) => `<option value="${o.id}">${esc(o.number)} — ${esc(o.supplier)}</option>`).join('')}</select></label>`}
+      <label>Supplier *<select name="supplier_id" required>${opts(sups).map((o) => `<option value="${o.value}"${draft && o.value === draft.supplier_id ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}</select></label>`}
+      <label>Supplier invoice / delivery note no.<input name="supplier_ref" maxlength="80" value="${esc(draft ? draft.supplier_ref || '' : '')}"></label><label>Notes<input name="notes" maxlength="500" value="${esc(draft ? draft.notes || '' : '')}"></label></div>
     ${po ? '' : '<h3 style="margin:16px 0 6px">Items received</h3><div id="ta"></div>'}
     <div id="lt"></div>
-    <div class="right" style="margin-top:10px;font-size:16px"><b>Value received: <span id="rtotal"></span></b></div>
-    <label class="check" style="margin-top:10px"><input type="checkbox" id="printGrn" checked> Open the goods received note (PDF) after saving</label>
+    <div class="right" style="margin-top:10px;font-size:16px"><b>Value: <span id="rtotal"></span></b></div>
+    <label class="check" style="margin-top:10px"><input type="checkbox" id="printGrn" checked> Open the goods received note (PDF) after receiving</label>
     <div class="error hidden" id="rerr" style="margin-top:10px"></div>`;
   const total = () => fmt.money(lines.reduce((a, l) => a + l.qty * l.cost, 0));
   const draw = () => {
@@ -561,7 +576,8 @@ async function receiveModal({ po = null, onDone }) {
       onPick: (p) => { const ex = lines.find((l) => l.product_id === p.id); if (ex) ex.qty += 1; else lines.push({ product_id: p.id, label: `${p.sku} — ${p.name}`, qty: 1, cost: p.cost }); draw(); },
     });
     $('#ta', body).append(ta.el);
-    $('[name=po]', body).addEventListener('change', async (e) => {
+    const poSel = $('[name=po]', body);
+    if (poSel) poSel.addEventListener('change', async (e) => {
       if (!e.target.value) return;
       try { const full = await api.get('/purchases/' + e.target.value); m.close(); receiveModal({ po: full, onDone }); } catch (err) { fail(err); }
     });
@@ -573,20 +589,49 @@ async function receiveModal({ po = null, onDone }) {
   });
   body.addEventListener('click', (e) => { const r = e.target.closest('[data-rm]'); if (r) { lines.splice(Number(r.dataset.rm), 1); draw(); } });
   draw();
-  const m = modal({ title: po ? `Receive stock — ${po.number}` : 'Receive stock', size: 'wide', body, footer: '<button class="btn" data-c>Cancel</button><button class="btn primary" data-s>Receive stock</button>' });
+  const m = modal({
+    title: draft ? `Draft receipt — ${draft.number}` : po ? `Receive stock — ${po.number}` : 'Receive stock', size: 'wide', body,
+    footer: `${draft ? '<button class="btn danger" data-d style="margin-right:auto">Discard draft</button>' : ''}<button class="btn" data-c>Cancel</button><button class="btn" data-draft>Save as draft</button><button class="btn primary" data-s>Receive stock</button>`,
+  });
+  const err = (t) => { const b = $('#rerr', body); b.textContent = t; b.classList.toggle('hidden', !t); };
+  const payload = () => ({
+    po_id: po ? po.id : undefined, supplier_id: po ? undefined : $('[name=supplier_id]', body).value,
+    supplier_ref: $('[name=supplier_ref]', body).value, notes: $('[name=notes]', body).value,
+    items: lines.map((l) => ({ po_item_id: l.po_item_id, product_id: l.product_id, qty: l.qty, cost: l.cost })),
+  });
+  const busy = (on) => $$('button', m.foot).forEach((b) => { b.disabled = on; });
   $('[data-c]', m.foot).onclick = m.close;
+
+  $('[data-draft]', m.foot).onclick = async () => {
+    err('');
+    if (!lines.some((l) => l.qty > 0)) return err('Enter a quantity for at least one item before saving');
+    busy(true);
+    try {
+      const saved = await (draft ? api.put('/receipts/' + draft.id, payload()) : api.post('/receipts', { ...payload(), draft: true }));
+      toast(`Draft ${saved.number} saved — stock has not changed`, 'ok'); m.close(); if (onDone) onDone();
+    } catch (e) { err(e.message); busy(false); }
+  };
+
   $('[data-s]', m.foot).onclick = async () => {
-    const err = (t) => { const b = $('#rerr', body); b.textContent = t; b.classList.remove('hidden'); };
-    const payload = { po_id: po ? po.id : undefined, supplier_id: po ? undefined : $('[name=supplier_id]', body).value,
-      supplier_ref: $('[name=supplier_ref]', body).value, notes: $('[name=notes]', body).value,
-      items: lines.map((l) => ({ po_item_id: l.po_item_id, product_id: l.product_id, qty: l.qty, cost: l.cost })) };
+    err('');
     if (!lines.some((l) => l.qty > 0)) return err('Enter a quantity for at least one item');
-    const go = async () => api.post('/receipts', payload);
+    busy(true);
+    const go = () => (draft ? api.post(`/receipts/${draft.id}/post`, payload()) : api.post('/receipts', payload()));
     try {
       if ($('#printGrn', body).checked) await openDocAsync(async () => { const g = await go(); return `/receipts/${g.id}/pdf`; }); else await go();
       toast('Stock received', 'ok'); m.close(); if (onDone) onDone();
-    } catch (e) { err(e.message); }
+    } catch (e) { err(e.message); busy(false); }
   };
+
+  const del = $('[data-d]', m.foot);
+  if (del) del.onclick = async () => {
+    if (!(await confirmDialog({ title: 'Discard draft', message: `Discard draft ${draft.number}? Nothing has been received, so stock is unaffected.`, confirmLabel: 'Discard', danger: true }))) return;
+    try { await api.del('/receipts/' + draft.id); toast('Draft discarded', 'ok'); m.close(); if (onDone) onDone(); } catch (e) { err(e.message); }
+  };
+}
+
+function continueDraft(id, onDone) {
+  return api.get('/receipts/' + id).then((g) => receiveModal({ draft: g, onDone })).catch(fail);
 }
 
 async function viewReceipt(id) {
@@ -610,6 +655,7 @@ async function viewPo(id, table) {
       ${lineTable([{ l: 'Product' }, { l: 'Ordered', num: 1 }, { l: 'Received', num: 1 }, { l: 'Outstanding', num: 1 }, { l: 'Unit cost', num: 1 }, { l: 'Line total', num: 1 }],
         po.items.map((i) => `<tr><td>${esc(i.sku)} — ${esc(i.name)}</td><td class="num">${fmt.num(i.qty)}</td><td class="num">${fmt.num(i.received_qty)}</td><td class="num">${fmt.num(Math.max(i.qty - i.received_qty, 0))}</td><td class="num">${fmt.money(i.cost)}</td><td class="num">${fmt.money(i.qty * i.cost)}</td></tr>`).join(''))}
       <div class="right" style="margin:10px 0"><b>Order total: ${fmt.money(po.total)}</b></div>
+      ${po.drafts && po.drafts.length ? `<h3>Draft receipts</h3>${po.drafts.map((r) => `<div class="list-row"><span><span class="badge draft">draft</span> <a href="#" data-draft="${r.id}">${esc(r.number)}</a> <span class="muted small">${esc(fmt.dt(r.received_at))} · not yet received</span></span><b>${fmt.money(r.total)}</b></div>`).join('')}` : ''}
       <h3>Goods received</h3>${po.receipts.length ? po.receipts.map((r) => `<div class="list-row"><span><a href="#" data-grn="${r.id}">${esc(r.number)}</a> <span class="muted small">${esc(fmt.dt(r.received_at))}${r.supplier_ref ? ' · ' + esc(r.supplier_ref) : ''}</span></span><b>${fmt.money(r.total)}</b></div>`).join('') : '<p class="muted">Nothing received yet.</p>'}` });
   m.foot.innerHTML = `<button class="btn" data-pdf>PO PDF</button>${open && has('purchases.receive') ? '<button class="btn primary" data-rec>Receive stock</button>' : ''}${po.status === 'partial' && has('purchases.manage') ? '<button class="btn danger" data-short>Close short</button>' : ''}`;
   const on = (s, fn) => { const b = $(s, m.foot); if (b) b.onclick = fn; };
@@ -620,6 +666,7 @@ async function viewPo(id, table) {
     try { await api.post(`/purchases/${id}/close`); toast('Purchase order closed', 'ok'); m.close(); if (table) table.reload(); } catch (e) { fail(e); }
   });
   m.body.addEventListener('click', (e) => { const a = e.target.closest('[data-grn]'); if (a) { e.preventDefault(); viewReceipt(a.dataset.grn); } });
+  m.body.addEventListener('click', (e) => { const a = e.target.closest('[data-draft]'); if (a) { e.preventDefault(); m.close(); continueDraft(a.dataset.draft, () => table && table.reload()); } });
 }
 
 PAGES.purchases = {
@@ -650,13 +697,24 @@ PAGES.purchases = {
 PAGES.receiving = {
   title: 'Goods Receiving', icon: '⤓', perm: 'purchases.view', group: 'Inventory',
   render(view) {
-    const el = section(view, `<div class="card-head"><h2>Goods received notes</h2>${has('purchases.receive') ? '<button class="btn primary" id="add">+ Receive stock</button>' : ''}</div><div id="t"></div>`);
+    const canReceive = has('purchases.receive');
+    const el = section(view, `<div class="card-head"><div><h2>Goods received notes</h2><div class="muted small">Drafts hold a receipt for later: stock only changes when a draft is received.</div></div>${canReceive ? '<button class="btn primary" id="add">+ Receive stock</button>' : ''}</div><div id="t"></div>`);
     const t = new DataTable($('#t', el), {
       dataset: 'receipts', searchPlaceholder: 'Search GRN, supplier, PO, supplier ref…',
-      filters: [supFilter(), { param: 'source', label: 'Source', options: [{ value: 'po', label: 'Against a PO' }, { value: 'direct', label: 'Direct receipt' }] }, ...dateFilters()],
-      cell: { number: (v) => `<b>${esc(v)}</b>`, po_number: (v) => (v ? esc(v) : '<span class="muted">direct</span>') },
-      actions: () => btn('view', 'View') + btn('pdf', 'GRN PDF'),
-      onAction: (act, r) => (act === 'view' ? viewReceipt(r.id) : openDoc(`/receipts/${r.id}/pdf`)),
+      filters: [supFilter(), { param: 'status', label: 'Status', options: [{ value: 'posted', label: 'Received' }, { value: 'draft', label: 'Draft' }] },
+        { param: 'source', label: 'Source', options: [{ value: 'po', label: 'Against a PO' }, { value: 'direct', label: 'Direct receipt' }] }, ...dateFilters()],
+      cell: {
+        number: (v, r) => `<b>${esc(v)}</b>`, po_number: (v) => (v ? esc(v) : '<span class="muted">direct</span>'),
+        status: (v) => `<span class="badge ${v === 'draft' ? 'draft' : 'received'}">${v === 'draft' ? 'draft' : 'received'}</span>`,
+      },
+      actions: (r) => (r.status === 'draft'
+        ? (canReceive ? btn('continue', 'Continue') : '') + btn('pdf', 'PDF')
+        : btn('view', 'View') + btn('pdf', 'GRN PDF')),
+      onAction: (act, r) => {
+        if (act === 'view') return viewReceipt(r.id);
+        if (act === 'continue') return continueDraft(r.id, () => t.reload());
+        return openDoc(`/receipts/${r.id}/pdf`);
+      },
     });
     if ($('#add', el)) $('#add', el).onclick = () => receiveModal({ onDone: () => t.reload() }).catch(fail);
   },

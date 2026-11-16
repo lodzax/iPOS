@@ -243,16 +243,16 @@ const datasets = {
   },
   receipts: {
     title: 'Goods Received Report', perm: 'purchases.view', orderBy: 'id', orderDir: 'DESC',
-    sql: `SELECT g.id, g.number, g.received_at, g.supplier_id, s.name AS supplier, g.po_id, o.number AS po_number, g.supplier_ref, g.total, u.full_name AS received_by,
+    sql: `SELECT g.id, g.number, g.received_at, g.supplier_id, s.name AS supplier, g.po_id, o.number AS po_number, g.supplier_ref, g.total, u.full_name AS received_by, g.status,
                  (SELECT COUNT(*) FROM grn_items WHERE grn_id = g.id) AS lines,
                  CASE WHEN g.po_id IS NULL THEN 'direct' ELSE 'po' END AS source
           FROM goods_receipts g JOIN suppliers s ON s.id = g.supplier_id LEFT JOIN purchase_orders o ON o.id = g.po_id LEFT JOIN users u ON u.id = g.user_id`,
     search: ['number', 'supplier', 'po_number', 'supplier_ref', 'received_by'],
-    filters: { supplier_id: (v) => ['supplier_id = ?', v], source: (v) => ['source = ?', v], po_id: (v) => ['po_id = ?', v], ...dateFilters('received_at') },
+    filters: { supplier_id: (v) => ['supplier_id = ?', v], status: (v) => ['status = ?', v], source: (v) => ['source = ?', v], po_id: (v) => ['po_id = ?', v], ...dateFilters('received_at') },
     columns: [
       { key: 'number', label: 'GRN #', w: 1.1 }, { key: 'received_at', label: 'Received', type: 'datetime', w: 1.5 }, { key: 'supplier', label: 'Supplier', w: 2 },
       { key: 'po_number', label: 'PO #', w: 1.1 }, { key: 'supplier_ref', label: 'Supplier ref', w: 1.3 }, { key: 'lines', label: 'Lines', type: 'int', w: 0.7 },
-      { key: 'total', label: 'Value', type: 'money', w: 1.1, sum: true }, { key: 'received_by', label: 'Received by', w: 1.3 },
+      { key: 'total', label: 'Value', type: 'money', w: 1.1, sum: true, sumWhere: "status = 'posted'" }, { key: 'status', label: 'Status', type: 'status', w: 0.8 }, { key: 'received_by', label: 'By', w: 1.2 },
     ],
   },
   users: {

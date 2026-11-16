@@ -117,6 +117,27 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   await fail('POST', '/api/receipts', { supplier_id: sup.id, items: [{ product_id: p1.id, qty: 5 }] }, 400); step('direct receipt without a PO (cost required)');
   const gp = await call('GET', `/api/receipts/${direct.id}/pdf`, null, { raw: true }); assert.strictEqual(Buffer.from(await gp.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
   const rd = await ok('GET', '/api/data/receipts?source=direct'); assert.strictEqual(rd.total, 1); step('GRN PDF + receipts table filters');
+  // draft receipts: nothing moves until posted
+  const stockOf = async (q) => (await ok('GET', `/api/data/products?q=${q}&limit=1`)).rows[0].stock;
+  const po3 = await ok('POST', '/api/purchases', { supplier_id: sup.id, status: 'ordered', items: [{ product_id: p2.id, qty: 10, cost: 2 }] });
+  const s0 = await stockOf('T2');
+  const dr = await ok('POST', '/api/receipts', { draft: true, po_id: po3.id, supplier_ref: 'DRAFT-REF', items: [{ po_item_id: po3.items[0].id, qty: 4 }] });
+  assert.strictEqual(dr.status, 'draft'); assert.match(dr.number, /^DRAFT-\d{6}$/);
+  assert.strictEqual(await stockOf('T2'), s0); assert.strictEqual((await ok('GET', `/api/purchases/${po3.id}`)).status, 'ordered');
+  assert.strictEqual((await ok('GET', `/api/purchases/${po3.id}`)).drafts.length, 1); step('saving a draft receipt changes neither stock nor the purchase order');
+  await fail('PUT', `/api/receipts/${dr.id}`, { po_id: po3.id, items: [{ po_item_id: po3.items[0].id, qty: 11 }] }, 400);
+  const dr2 = await ok('PUT', `/api/receipts/${dr.id}`, { po_id: po3.id, supplier_ref: 'EDITED', items: [{ po_item_id: po3.items[0].id, qty: 6, cost: 2.5 }] });
+  assert.strictEqual(dr2.id, dr.id); assert.strictEqual(dr2.number, dr.number); assert.strictEqual(dr2.items[0].qty, 6); assert.strictEqual(dr2.status, 'draft'); step('draft can be edited (and over-receiving is still refused)');
+  const dl = await ok('GET', '/api/data/receipts?status=draft'); assert.strictEqual(dl.total, 1);
+  const posted = await ok('POST', `/api/receipts/${dr.id}/post`, {});
+  assert.strictEqual(posted.id, dr.id); assert.match(posted.number, /^GRN-\d{6}$/); assert.strictEqual(posted.status, 'posted');
+  assert.strictEqual(await stockOf('T2'), s0 + 6); assert.strictEqual((await ok('GET', `/api/purchases/${po3.id}`)).status, 'partial');
+  assert.strictEqual((await ok('GET', `/api/purchases/${po3.id}`)).drafts.length, 0); step('posting a draft receives the stock, assigns the GRN number and advances the PO');
+  await fail('PUT', `/api/receipts/${dr.id}`, { po_id: po3.id, items: [{ po_item_id: po3.items[0].id, qty: 1 }] }, 400); await fail('DELETE', `/api/receipts/${dr.id}`, null, 400); step('a posted receipt can no longer be edited or deleted');
+  const dd = await ok('POST', '/api/receipts', { draft: true, supplier_id: sup.id, items: [{ product_id: p1.id, qty: 2, cost: 3 }] });
+  const dpdf = await call('GET', `/api/receipts/${dd.id}/pdf`, null, { raw: true }); assert.strictEqual(Buffer.from(await dpdf.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
+  await ok('DELETE', `/api/receipts/${dd.id}`); await fail('GET', `/api/receipts/${dd.id}`, null, 404); step('direct draft can be printed and discarded');
+  const rt = await ok('GET', '/api/data/receipts?limit=100'); assert.ok(rt.rows.every((r) => r.status === 'posted')); // no leftover drafts
   await ok('POST', '/api/stock/adjust', { product_id: p1.id, mode: 'set', qty: 1, reason: 'test low' });
   const sg = await ok('GET', '/api/purchases/suggest'); assert.ok(sg.length >= 1 && sg[0].items.some((i) => i.sku === 'T1' && i.qty >= 9)); step('low-stock order suggestions');
   await ok('POST', '/api/stock/adjust', { product_id: p1.id, mode: 'set', qty: 18, reason: 'restore' });
