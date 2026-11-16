@@ -25,10 +25,10 @@ npm test             # 66 end-to-end API checks on a throw-away database
 | Variable | Default | Purpose |
 |---|---|---|
 | `PORT` / `HOST` | `3000` / `0.0.0.0` | Listen address |
-
-The Windows installer has an option, ticked by default, that sets `HOST=0.0.0.0` and adds a Windows Firewall rule for the port on Private/Domain networks so other computers can connect. To change it later run `launcher\network-access.ps1 -Mode on` (or `off`) as Administrator.
 | `DATA_DIR` | `./data` | SQLite database and session secret live here — **back this folder up** |
 | `JWT_SECRET` | auto-generated in `data/.secret` | Session signing key |
+
+The Windows installer has an option, ticked by default, that sets `HOST=0.0.0.0` and adds a Windows Firewall rule for the port on Private/Domain networks so other computers can connect. To change it later run `launcher\network-access.ps1 -Mode on` (or `off`) as Administrator.
 | `ADMIN_PASSWORD` | random, printed once | Initial admin password |
 | `TRUST_PROXY` | off | Set to `1` behind nginx/Caddy so secure cookies work over HTTPS |
 | `TZ` | system | Timestamps use server local time; set it to `Africa/Harare` |
