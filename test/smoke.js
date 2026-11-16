@@ -60,6 +60,15 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   const sess = await ok('POST', '/api/session/open', { float_usd: 50, float_zar: 500 });
   await fail('POST', '/api/session/open', {}, 409); step('session opened; second open refused');
 
+  // POS ordering: in-stock products first (across pages), then by name
+  await ok('POST', '/api/products', { sku: 'AAA0', name: 'Aardvark (no stock)', price: 1, category_id: cat.id });
+  const ord = (await ok('GET', '/api/data/products?sort=instock_first&limit=100')).rows;
+  const firstOut = ord.findIndex((r) => r.stock <= 0);
+  assert.ok(firstOut > 0 && ord.slice(firstOut).every((r) => r.stock <= 0) && ord.slice(0, firstOut).every((r) => r.stock > 0)); assert.strictEqual(ord[firstOut].name, 'Aardvark (no stock)');
+  const names = ord.slice(0, firstOut).map((r) => r.name.toLowerCase()); assert.deepStrictEqual(names, [...names].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0)));
+  const pg1 = (await ok('GET', '/api/data/products?sort=instock_first&limit=10&page=1')).rows, pg4 = (await ok('GET', '/api/data/products?sort=instock_first&limit=10&page=4')).rows;
+  assert.ok(pg1.every((r) => r.stock > 0) && pg4.some((r) => r.stock <= 0)); step('product list can be ordered in-stock first across pages');
+
   // POS: mixed payment sale
   const sale = await ok('POST', '/api/sales', {
     items: [{ product_id: p1.id, qty: 2 }, { product_id: p2.id, qty: 1 }], discount: 1,

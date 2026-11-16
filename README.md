@@ -19,7 +19,7 @@ Optional demo data (products, customers, suppliers, two weeks of sales and demo 
 
 ```bash
 npm run seed         # only on an empty database; change the passwords afterwards
-npm test             # 65 end-to-end API checks on a throw-away database
+npm test             # 66 end-to-end API checks on a throw-away database
 ```
 
 | Variable | Default | Purpose |
@@ -36,7 +36,7 @@ Run behind an HTTPS reverse proxy in production (session cookies become `Secure`
 ## What's in it
 
 - **Dashboard** – today/month sales, profit, stock value, low-stock count, 14-day chart, payment mix, top products.
-- **POS** – barcode/SKU scan or live product search, category chips, customer lookup/quick-add, discounts ($ or %), hold/recall sales, split tender, change calculation, `F2` search, `F9` charge.
+- **POS** – three product views (**grid**, **list**, **detailed list** with SKU/category/unit/VAT/stock/price), remembered per user on that device, and products in stock always listed first (then alphabetical, across pages); barcode/SKU scan or live product search, category chips, customer lookup/quick-add, discounts ($ or %), hold/recall sales, split tender, change calculation, `F2` search, `F9` charge.
   - Payment methods: **Cash USD**, **Cash ZAR** (converted at the configured rate), **EcoCash**, **OneMoney**, **InnBucks**. Mobile-money lines require the payer's number and the transaction reference and cannot exceed the amount due; change is only given from cash (in USD).
   - **Receipts**: 80mm thermal-friendly print view and PDF. **Fiscal tax invoices**: issued once per sale with sequential `FT-` numbers, buyer TIN/VAT, VAT breakdown, verification code and QR; A4 print view and PDF.
 - **POS sessions & Z reports** – a cashier must open a session (with a USD/ZAR cash float) before selling and closes it by counting the drawer. Every close generates an immutable **Z end-of-day report** (`Z-000001`…): sales, discounts, VAT by rate, payments by method, change given, expected vs counted cash and variances; printable (80mm) and PDF. A session **closes automatically 24 hours after it opened** (checked on every request and once a minute) and still produces a Z report, marked "auto-closed" with cash left uncounted. An interim **X report** can be printed any time while open. Sales in a closed session can no longer be voided. Browse all sessions under **Z Reports**.

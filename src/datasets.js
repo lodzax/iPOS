@@ -37,6 +37,8 @@ const dateFilters = (col) => ({
 const datasets = {
   products: {
     title: 'Product List', perm: 'products.view', sql: productSql, orderBy: 'name',
+    // named orderings a client can request with ?sort=<name> (the POS lists in-stock items first, then by name)
+    presets: { instock_first: 'CASE WHEN stock > 0 THEN 0 ELSE 1 END, name COLLATE NOCASE' },
     search: ['sku', 'barcode', 'name', 'category', 'supplier'],
     filters: productFilters,
     columns: [
@@ -321,7 +323,8 @@ function runDataset(name, q, user, opts = {}) {
   const pages = Math.max(Math.ceil(total / limit), 1);
   if (page > pages) page = pages;
 
-  const rowsSql = `SELECT * ${base} ORDER BY ${sort} ${dir}, id DESC` + (opts.all ? '' : ' LIMIT ? OFFSET ?');
+  const order = ds.presets && ds.presets[q.sort] ? ds.presets[q.sort] : `${sort} ${dir}`;
+  const rowsSql = `SELECT * ${base} ORDER BY ${order}, id DESC` + (opts.all ? '' : ' LIMIT ? OFFSET ?');
   const rows = db.prepare(rowsSql).all(...allParams, ...(opts.all ? [] : [limit, (page - 1) * limit]));
 
   return {

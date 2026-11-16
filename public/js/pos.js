@@ -37,6 +37,8 @@ async function posScreen(view, sess) {
       <div class="pos">
       <section class="pos-left">
         <div class="pos-search"><input id="q" type="search" placeholder="Scan barcode or search products (F2)…" autocomplete="off" aria-label="Search products">
+          <span class="seg" role="group" aria-label="Product view">
+            <button class="btn" data-view="grid" title="Grid view" aria-label="Grid view">▦</button><button class="btn" data-view="list" title="List view" aria-label="List view">☰</button><button class="btn" data-view="detail" title="Detailed list view" aria-label="Detailed list view">▤</button></span>
           <button class="btn" id="held">Held (<span id="heldN">0</span>)</button></div>
         <div class="chips" id="chips"></div>
         <div class="products" id="grid"></div>
@@ -69,21 +71,55 @@ async function posScreen(view, sess) {
     };
 
     /* ----- product grid ----- */
+    // view mode (grid / list / detailed list) is remembered per user on this device
+    const VIEW_KEY = 'pos_view_' + session.user.id;
+    const VIEWS = { grid: 40, list: 60, detail: 60 };   // products per page
+    const getView = () => { try { const v = localStorage.getItem(VIEW_KEY); return VIEWS[v] ? v : 'grid'; } catch { return 'grid'; } };
+    S.view = getView();
+    const sellable = (r) => r.stock > 0 || session.settings.allow_negative_stock === '1';
+    const stockText = (r) => (r.stock <= 0 ? 'Out of stock' : `${fmt.num(r.stock)} ${esc(r.unit)}`);
+    const stockCls = (r) => (r.status === 'ok' ? '' : r.status);
+
+    const renderProducts = (rows) => {
+      const grid = $('#grid', view);
+      grid.className = 'products ' + S.view;
+      if (!rows.length) { grid.innerHTML = '<p class="muted">No products found.</p>'; return; }
+      if (S.view === 'list') {
+        grid.innerHTML = rows.map((r) => `<button class="prow" data-id="${r.id}" ${sellable(r) ? '' : 'disabled'}>
+          <span class="n">${esc(r.name)}<small class="muted">${esc(r.sku)}</small></span><span class="s ${stockCls(r)}">${stockText(r)}</span><span class="p">${fmt.money(r.price)}</span></button>`).join('');
+      } else if (S.view === 'detail') {
+        grid.innerHTML = `<table class="dt"><thead><tr><th>SKU</th><th>Product</th><th>Category</th><th>Unit</th><th class="num">VAT</th><th class="num">Stock</th><th class="num">Price</th><th></th></tr></thead><tbody>
+          ${rows.map((r) => `<tr class="drow ${sellable(r) ? '' : 'off'}" data-id="${r.id}"><td class="muted">${esc(r.sku)}</td><td><b>${esc(r.name)}</b>${r.barcode ? `<div class="muted small">${esc(r.barcode)}</div>` : ''}</td>
+            <td>${esc(r.category || '—')}</td><td>${esc(r.unit)}</td><td class="num">${fmt.num(r.tax_rate)}%</td>
+            <td class="num"><span class="s ${stockCls(r)}">${r.stock <= 0 ? 'Out' : fmt.num(r.stock)}</span></td><td class="num"><b>${fmt.money(r.price)}</b></td>
+            <td class="num"><button class="btn small primary" data-add ${sellable(r) ? '' : 'disabled'}>Add</button></td></tr>`).join('')}</tbody></table>`;
+      } else {
+        grid.innerHTML = rows.map((r) => `<button class="pcard" data-id="${r.id}" ${sellable(r) ? '' : 'disabled'}>
+          <span class="n">${esc(r.name)}</span><span class="p">${fmt.money(r.price)}</span><span class="s ${stockCls(r)}">${stockText(r)}</span></button>`).join('');
+      }
+    };
+
+    // in-stock products always come first (server-side, so it holds across pages), then alphabetical
     const loadProducts = async () => {
-      const p = new URLSearchParams({ active: 1, limit: LIMIT, page: S.page, sort: 'name' });
+      const p = new URLSearchParams({ active: 1, limit: VIEWS[S.view], page: S.page, sort: 'instock_first' });
       if (S.q) p.set('q', S.q);
       if (S.cat) p.set('category_id', S.cat);
       try {
         const d = await api.get('/data/products?' + p);
         S.pages = d.pages; S.page = d.page; S.total = d.total;
-        $('#grid', view).innerHTML = d.rows.length ? d.rows.map((r) => `<button class="pcard" data-id="${r.id}" ${r.stock <= 0 ? 'disabled' : ''}>
-          <span class="n">${esc(r.name)}</span><span class="p">${fmt.money(r.price)}</span>
-          <span class="s ${r.status === 'ok' ? '' : r.status}">${r.stock <= 0 ? 'Out of stock' : `${fmt.num(r.stock)} ${esc(r.unit)}`}</span></button>`).join('') : '<p class="muted">No products found.</p>';
         S.rows = d.rows;
+        renderProducts(d.rows);
         $('#pinfo', view).textContent = `${d.total} product${d.total === 1 ? '' : 's'} · page ${d.page}/${d.pages}`;
         $('#pprev', view).disabled = d.page <= 1; $('#pnext', view).disabled = d.page >= d.pages;
       } catch (e) { fail(e); }
     };
+    const setView = (v) => {
+      S.view = v; S.page = 1;
+      try { localStorage.setItem(VIEW_KEY, v); } catch { /* storage unavailable: the choice just is not remembered */ }
+      $$('[data-view]', view).forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+      loadProducts();
+    };
+    $$('[data-view]', view).forEach((b) => { b.classList.toggle('on', b.dataset.view === S.view); b.onclick = () => setView(b.dataset.view); });
     const reloadProducts = debounce(() => { S.page = 1; loadProducts(); }, 200);
 
     $('#chips', view).innerHTML = [{ id: '', name: 'All' }, ...cats].map((c) => `<button class="chip ${c.id === '' ? 'on' : ''}" data-c="${c.id}">${esc(c.name)}</button>`).join('');
@@ -94,7 +130,7 @@ async function posScreen(view, sess) {
     $('#pprev', view).onclick = () => { S.page--; loadProducts(); };
     $('#pnext', view).onclick = () => { S.page++; loadProducts(); };
     $('#grid', view).addEventListener('click', (e) => {
-      const b = e.target.closest('.pcard'); if (!b) return;
+      const b = e.target.closest('.pcard, .prow, .drow'); if (!b || b.disabled || b.classList.contains('off')) return;
       addProduct(S.rows.find((r) => r.id === Number(b.dataset.id)));
     });
 
