@@ -106,6 +106,15 @@ Section "Desktop shortcut" SecDesktop
   CreateShortCut "$DESKTOP\Inventory POS.lnk" "$SYSDIR\wscript.exe" '"$INSTDIR\launcher\start.vbs"' "$INSTDIR\icon.ico"
 SectionEnd
 
+Section "Allow other computers on my network to connect (opens the port in Windows Firewall)" SecNetwork
+  ; sets HOST=0.0.0.0 in config.env and adds a firewall rule for Private/Domain networks only
+  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\launcher\network-access.ps1" -Mode on'
+  Pop $0
+  ${If} $0 != 0
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Network access could not be configured (code $0). The app will work on this computer only.$\r$\nTo retry later run launcher\network-access.ps1 -Mode on as Administrator."
+  ${EndIf}
+SectionEnd
+
 Section /o "Start the server automatically when Windows starts" SecAutostart
   SetShellVarContext all
   CreateShortCut "$SMSTARTUP\Inventory POS (background).lnk" "$SYSDIR\wscript.exe" '"$INSTDIR\launcher\start.vbs" /background' "$INSTDIR\icon.ico"
@@ -114,6 +123,7 @@ SectionEnd
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "The Inventory POS server, bundled Node.js runtime and web app."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "Add an Inventory POS shortcut to the desktop."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecNetwork} "Other computers and tablets on your Private/Domain network can open Inventory POS at http://<this-computer>:3000. Untick to keep it on this computer only."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecAutostart} "Start the server in the background at sign-in so it is always ready (e.g. for other computers on your network)."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
@@ -127,6 +137,8 @@ Section "Uninstall"
   ExecWait '"$SYSDIR\wscript.exe" "$INSTDIR\launcher\stop.vbs" /quiet'
   Sleep 800
 
+  IfFileExists "$INSTDIR\launcher\network-access.ps1" 0 +2
+    nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\launcher\network-access.ps1" -Mode remove'
   Delete "$DESKTOP\Inventory POS.lnk"
   Delete "$SMSTARTUP\Inventory POS (background).lnk"
   RMDir /r "$SMPROGRAMS\Inventory POS"
