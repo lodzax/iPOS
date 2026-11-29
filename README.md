@@ -19,7 +19,7 @@ Optional demo data (products, customers, suppliers, two weeks of sales and demo 
 
 ```bash
 npm run seed         # only on an empty database; change the passwords afterwards
-npm test             # 66 end-to-end API checks on a throw-away database
+npm test             # 70 end-to-end API checks on a throw-away database
 ```
 
 | Variable | Default | Purpose |
