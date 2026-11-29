@@ -330,10 +330,17 @@ api.post('/receipts/:id/post', P('purchases.receive'), (req, res) => {
 });
 api.delete('/receipts/:id', P('purchases.receive'), (req, res) => { receiving.deleteDraft(id(req)); res.json({ deleted: true }); });
 
+/* ---------- currencies (rates are set by the administrator; USD is the base) ---------- */
+const currency = require('./currency');
+api.get('/currencies', (req, res) => res.json(currency.list()));
+api.post('/currencies', P('settings.manage'), (req, res) => res.status(201).json(currency.create(req.body || {})));
+api.put('/currencies/:code', P('settings.manage'), (req, res) => res.json(currency.update(req.params.code, req.body || {})));
+api.delete('/currencies/:code', P('settings.manage'), (req, res) => res.json(currency.remove(req.params.code)));
+
 /* ---------- settings ---------- */
 const SETTING_KEYS = {
   business_name: 'string', business_address: 'string', business_phone: 'string', business_email: 'string', business_tin: 'string',
-  business_vat: 'string', zar_rate: 'positive', vat_rate: 'percent', receipt_footer: 'string', max_cashier_discount_pct: 'percent',
+  business_vat: 'string', vat_rate: 'percent', receipt_footer: 'string', max_cashier_discount_pct: 'percent',
   allow_negative_stock: 'bool', fiscal_device_serial: 'string', fiscal_day: 'string',
 };
 api.get('/settings', (req, res) => res.json(getSettings()));
@@ -365,7 +372,7 @@ api.get('/dashboard', (req, res) => {
     products: q1('SELECT COUNT(*) n FROM products WHERE active = 1').n,
     customers: q1('SELECT COUNT(*) n FROM customers WHERE active = 1').n,
     low_stock: q1("SELECT COUNT(*) n FROM products WHERE active = 1 AND stock <= reorder_level").n,
-    zar_rate: Number(getSettings().zar_rate),
+    rates: Object.fromEntries(currency.list(true).filter((c) => c.code !== 'USD').map((c) => [c.code, { rate: c.rate, symbol: c.symbol }])),
     daily: db.prepare(`
       WITH RECURSIVE d(day) AS (SELECT date('now','localtime','-13 day') UNION ALL SELECT date(day,'+1 day') FROM d WHERE day < date('now','localtime'))
       SELECT day, COALESCE((SELECT SUM(total) FROM sales s WHERE status='completed' AND date(created_at) = day${scope}),0) AS total FROM d`).all(),

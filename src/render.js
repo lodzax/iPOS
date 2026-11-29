@@ -1,7 +1,7 @@
 /** Server-rendered, print-optimised HTML for POS receipts and fiscal tax invoices. */
 const QRCode = require('qrcode');
 const { esc, fmtMoney } = require('./util');
-const { METHOD_LABELS, qrPayload } = require('./pdf');
+const { METHOD_LABELS, qrPayload, equivalents, sym } = require('./pdf');
 
 const n3 = (n) => String(Number(Number(n).toFixed(3)));
 
@@ -17,7 +17,7 @@ function receiptHtml(s, autoPrint) {
   const rows = s.items.map((i) => `
     <div class="item"><div>${esc(i.name)}</div>
     <div class="r"><span>${n3(i.qty)} x ${fmtMoney(i.price)} ${i.tax_rate > 0 ? '[A]' : '[B]'}</span><span>${fmtMoney(i.total + i.discount)}</span></div></div>`).join('');
-  const pays = s.payments.map((p) => `<div class="r"><span>${esc(METHOD_LABELS[p.method])}${p.reference ? ` (${esc(p.reference)})` : ''}</span><span>${p.currency === 'ZAR' ? 'R ' : '$ '}${fmtMoney(p.tendered)}</span></div>`).join('');
+  const pays = s.payments.map((p) => `<div class="r"><span>${esc(METHOD_LABELS[p.method])}${p.reference ? ` (${esc(p.reference)})` : ''}</span><span>${esc(sym(s, p.currency))} ${fmtMoney(p.tendered)}</span></div>`).join('');
   const vat = Object.entries(s.vat).map(([rate, v]) => `<div class="r"><span>VAT ${esc(rate)}% included</span><span>${fmtMoney(v.tax)}</span></div>`).join('');
   const body = `<div class="receipt">
     <h1>${esc(st.business_name)}</h1>
@@ -32,7 +32,7 @@ function receiptHtml(s, autoPrint) {
     <div class="r"><span>Subtotal</span><span>${fmtMoney(s.subtotal)}</span></div>
     ${s.discount > 0 ? `<div class="r"><span>Discount</span><span>-${fmtMoney(s.discount)}</span></div>` : ''}
     <div class="r big"><span>TOTAL (USD)</span><span>${fmtMoney(s.total)}</span></div>
-    <div class="r"><span>Total (ZAR @ ${n3(s.zar_rate)})</span><span>R ${fmtMoney(s.total * s.zar_rate)}</span></div>
+    ${equivalents(s).map((e) => `<div class="r"><span>Total (${esc(e.code)} @ ${n3(e.rate)})</span><span>${esc(e.symbol)} ${fmtMoney(e.amount)}</span></div>`).join('')}
     <hr>${pays}
     ${s.change_usd > 0 ? `<div class="r b"><span>Change (USD)</span><span>${fmtMoney(s.change_usd)}</span></div>` : ''}
     <hr><div class="c small">Prices include VAT. [A] standard rated, [B] zero rated/exempt</div>${vat}
@@ -49,7 +49,7 @@ async function invoiceHtml(s, autoPrint) {
     <td class="r">${fmtMoney(i.price)}</td><td class="r">${n3(i.tax_rate)}%</td><td class="r">${fmtMoney(i.tax)}</td><td class="r">${fmtMoney(i.total)}</td></tr>`).join('');
   const vat = Object.entries(s.vat).map(([rate, v]) => `<tr><td>Taxable value @ ${esc(rate)}%</td><td class="r">${fmtMoney(v.net)}</td></tr>
     <tr><td>VAT @ ${esc(rate)}%</td><td class="r">${fmtMoney(v.tax)}</td></tr>`).join('');
-  const pays = s.payments.map((p) => `<div>${esc(METHOD_LABELS[p.method])}${p.reference ? ` — ref ${esc(p.reference)}` : ''}: ${p.currency === 'ZAR' ? 'R' : '$'}${fmtMoney(p.tendered)}</div>`).join('');
+  const pays = s.payments.map((p) => `<div>${esc(METHOD_LABELS[p.method])}${p.reference ? ` — ref ${esc(p.reference)}` : ''}: ${esc(sym(s, p.currency))}${fmtMoney(p.tendered)}</div>`).join('');
   const body = `<div class="invoice">
     <div class="head"><div><h1>${esc(st.business_name)}</h1><div class="muted">${esc(st.business_address)}<br>${esc(st.business_phone)} ${esc(st.business_email)}<br>
       TIN: ${esc(st.business_tin)}${st.business_vat ? `<br>VAT Reg No: ${esc(st.business_vat)}` : ''}</div></div>
@@ -65,7 +65,7 @@ async function invoiceHtml(s, autoPrint) {
       ${s.discount > 0 ? `<tr><td>Discount</td><td class="r">-${fmtMoney(s.discount)}</td></tr>` : ''}${vat}
       <tr><td>Total VAT</td><td class="r">${fmtMoney(s.tax)}</td></tr>
       <tr class="grand"><td>TOTAL DUE (USD)</td><td class="r">${fmtMoney(s.total)}</td></tr>
-      <tr><td>ZAR equivalent @ ${n3(s.zar_rate)}</td><td class="r">R ${fmtMoney(s.total * s.zar_rate)}</td></tr></table></div>
+      ${equivalents(s).map((e) => `<tr><td>${esc(e.code)} equivalent @ ${n3(e.rate)}</td><td class="r">${esc(e.symbol)} ${fmtMoney(e.amount)}</td></tr>`).join('')}</table></div>
     <div class="verify"><div class="qr">${qr}</div><div><b>Verification code</b><div class="code">${esc(f.verification_code)}</div>
       <div class="muted">Prices include VAT. Validate this invoice using the QR code or verification code.</div></div></div>
     <p class="c i muted">${esc(st.receipt_footer)}</p></div>`;

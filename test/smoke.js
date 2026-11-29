@@ -162,11 +162,35 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   }
   step(`${reports.length} datasets: JSON table + PDF export`);
 
+  // currencies: BWP is built in; the administrator can add more and set every rate
+  const curs = await ok('GET', '/api/currencies'); assert.deepStrictEqual(curs.map((c) => c.code), ['USD', 'BWP', 'ZAR']);
+  await fail('PUT', '/api/currencies/USD', { rate: 2 }, 400); await fail('POST', '/api/currencies', { code: 'AB', name: 'x', rate: 1 }, 400);
+  await fail('POST', '/api/currencies', { code: 'BWP', name: 'dup', rate: 1 }, 409); await fail('PUT', '/api/currencies/BWP', { rate: -1 }, 400);
+  await ok('PUT', '/api/currencies/BWP', { rate: 13.5 });
+  const zmw = await ok('POST', '/api/currencies', { code: 'zmw', name: 'Zambian Kwacha', symbol: 'K', rate: 27 }); assert.strictEqual(zmw.code, 'ZMW');
+  const bwpSale = await ok('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_bwp', amount: 140 }] });
+  assert.strictEqual(bwpSale.change_usd, Math.round((140 / 13.5 - 10) * 100) / 100);
+  await ok('PUT', '/api/currencies/BWP', { rate: 14 });   // a later rate change must not touch the recorded sale
+  const bwpFull = await ok('GET', `/api/sales/${bwpSale.id}`);
+  assert.strictEqual(bwpFull.payments[0].currency, 'BWP'); assert.strictEqual(bwpFull.payments[0].rate, 13.5); assert.strictEqual(bwpFull.rates.BWP, 13.5); assert.strictEqual(bwpFull.rates.ZMW, 27);
+  const rc = (await call('GET', `/api/sales/${bwpSale.id}/receipt.html`)).data; assert.ok(rc.includes('BWP @ 13.5') && rc.includes('ZMW @ 27') && rc.includes('Cash (BWP)'));
+  step('BWP cash sale; rates are snapshotted per sale');
+  await ok('PUT', '/api/currencies/ZMW', { active: 0 });
+  await fail('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_zmw', amount: 1000 }] }, 400);
+  await fail('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_xyz', amount: 1000 }] }, 400);
+  await fail('DELETE', '/api/currencies/BWP', null, 409); await ok('DELETE', '/api/currencies/ZMW'); step('switched-off / unknown currencies refused; used currencies cannot be deleted');
+  await ok('PUT', '/api/currencies/BWP', { rate: 13.5 });
+
   // close session -> Z report
   const live = await ok('GET', '/api/session/current');
   assert.ok(live.live.sales >= 3 && live.remaining_sec > 86000 - 120); // 24h window
   await fail('POST', `/api/session/${sess.id}/close`, {}, 400); step('closing requires a cash count');
-  const z = await ok('POST', `/api/session/${sess.id}/close`, { counted_usd: live.live.cash.expected_usd - 1, counted_zar: live.live.cash.expected_zar, notes: 'test' });
+  const exp = Object.fromEntries(live.live.cash.by_currency.map((c) => [c.code, c.expected]));
+  assert.ok(exp.BWP > 0 && exp.ZAR > 0 && exp.USD > 0, JSON.stringify(live.live.cash.by_currency));
+  const { BWP: _omit, ...missing } = { ...exp, USD: exp.USD - 1 };
+  await fail('POST', `/api/session/${sess.id}/close`, { counted: missing }, 400); step('closing needs a count for every currency in play');
+  const z = await ok('POST', `/api/session/${sess.id}/close`, { counted: { ...exp, USD: exp.USD - 1, BWP: exp.BWP + 2 }, notes: 'test' });
+  assert.strictEqual(z.cash.by_currency.find((c) => c.code === 'BWP').variance, 2); assert.strictEqual(z.cash.variance_other_usd, Math.round((2 / 13.5) * 100) / 100);
   assert.match(z.z_number, /^Z-\d{6}$/); assert.strictEqual(z.cash.variance_usd, -1); assert.strictEqual(z.cash.variance_zar, 0);
   assert.ok(z.payments.find((p) => p.method === 'ecocash')); assert.ok(z.vat.length >= 1); step(`Z report generated (${z.z_number}) with cash variance`);
   const zp = await call('GET', `/api/session/${sess.id}/z.pdf`, null, { raw: true }); assert.strictEqual(Buffer.from(await zp.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
@@ -253,6 +277,7 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   const sale3 = (await ok('GET', '/api/data/sales')).rows; assert.ok(sale3.length >= 0);
   await fail('POST', '/api/sales/1/void', { reason: 'x' }, 400); // allowed through the permission gate, rejected by business rules
   step('per-user grant lets a cashier reach a manager action');
+  await fail('PUT', '/api/currencies/BWP', { rate: 20 }, 403); await fail('POST', '/api/currencies', { code: 'ZMW', name: 'K', rate: 1 }, 403); step('only the administrator can change exchange rates');
   await login('admin', 'Admin#12345');
   await ok('POST', '/api/users', { username: 'mgr1', full_name: 'Mgr One', role: 'manager', password: 'Manager#123' });
   await ok('PUT', '/api/permissions/roles/manager', { permissions: cat2.roles.manager.filter((p) => p !== 'sales.void' && p !== 'products.manage') });

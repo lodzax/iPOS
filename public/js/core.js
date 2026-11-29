@@ -11,18 +11,25 @@ const fmt = {
   num: (n) => String(Number(Number(n || 0).toFixed(3))),
   money: (n) => '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
   plain: (n) => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-  zar: (n) => 'R ' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+  cur: (n, code) => (!code || code === 'USD' ? fmt.money(n) : `${symOf(code)} ${fmt.plain(n)}`),
   dt: (s) => (s ? String(s).slice(0, 16) : ''),
 };
-const METHODS = {
-  cash_usd: { label: 'Cash (USD)', currency: 'USD', cash: true },
-  cash_zar: { label: 'Cash (ZAR)', currency: 'ZAR', cash: true },
-  ecocash: { label: 'EcoCash', currency: 'USD', mobile: true },
-  onemoney: { label: 'OneMoney', currency: 'USD', mobile: true },
-  innbucks: { label: 'InnBucks', currency: 'USD', mobile: true },
-};
+const session = { user: null, settings: {}, currencies: [] };   // currencies: every currency; USD is the base (rate 1)
+const curActive = () => session.currencies.filter((c) => c.active);
+const curOf = (code) => session.currencies.find((c) => c.code === code);
+const rateOf = (code) => (code === 'USD' ? 1 : (curOf(code) || {}).rate || 1);
+const symOf = (code) => (curOf(code) || {}).symbol || code;
+/** Payment methods: cash in every active currency, plus the USD mobile-money wallets. methodOf also describes switched-off currencies (history). */
+const MOBILE = { ecocash: 'EcoCash', onemoney: 'OneMoney', innbucks: 'InnBucks' };
+function methodOf(key) {
+  if (MOBILE[key]) return { label: MOBILE[key], currency: 'USD', mobile: true };
+  const m = /^cash_([a-z]{3})$/.exec(key);
+  return m ? { label: `Cash (${m[1].toUpperCase()})`, currency: m[1].toUpperCase(), cash: true } : { label: key, currency: 'USD' };
+}
+const activeMethodKeys = () => [...curActive().map((c) => 'cash_' + c.code.toLowerCase()), ...Object.keys(MOBILE)];
+const allMethodKeys = () => [...session.currencies.map((c) => 'cash_' + c.code.toLowerCase()), ...Object.keys(MOBILE)];
+async function loadCurrencies() { session.currencies = await api.get('/currencies'); }
 
-const session = { user: null, settings: {} };
 const has = (perm) => !!session.user && session.user.permissions.includes(perm);
 
 async function api(method, url, body) {

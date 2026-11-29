@@ -8,7 +8,7 @@ const STATUS = {
   sale: [{ value: 'completed', label: 'Completed' }, { value: 'voided', label: 'Voided' }],
   po: ['draft', 'ordered', 'partial', 'received', 'cancelled'].map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })),
   move: ['opening', 'purchase', 'sale', 'void', 'adjustment'].map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })),
-  method: Object.entries(METHODS).map(([value, m]) => ({ value, label: m.label })),
+  get method() { return allMethodKeys().map((value) => ({ value, label: methodOf(value).label })); },
   active: [{ value: '1', label: 'Active' }, { value: '0', label: 'Inactive' }],
 };
 const catFilter = () => ({ param: 'category_id', label: 'Category', load: async () => opts(await lookup('categories')) });
@@ -81,11 +81,11 @@ async function showSale(saleId, onChange) {
       ${s.items.map((i) => `<tr><td>${esc(i.name)}<div class="muted small">${esc(i.sku)}</div></td><td class="num">${fmt.num(i.qty)}</td><td class="num">${fmt.money(i.price)}</td><td class="num">${fmt.money(i.discount)}</td><td class="num">${fmt.money(i.tax)}</td><td class="num">${fmt.money(i.total)}</td></tr>`).join('')}
     </tbody></table></div>
     <div class="grid halves">
-      <div><h3>Payments</h3>${s.payments.map((p) => `<div class="list-row"><span>${esc(METHODS[p.method].label)}${p.reference ? ` <span class="muted small">${esc(p.reference)}</span>` : ''}${p.phone ? ` <span class="muted small">${esc(p.phone)}</span>` : ''}</span><b>${p.currency === 'ZAR' ? fmt.zar(p.tendered) : fmt.money(p.tendered)}</b></div>`).join('')}
+      <div><h3>Payments</h3>${s.payments.map((p) => `<div class="list-row"><span>${esc(methodOf(p.method).label)}${p.reference ? ` <span class="muted small">${esc(p.reference)}</span>` : ''}${p.phone ? ` <span class="muted small">${esc(p.phone)}</span>` : ''}</span><b>${fmt.cur(p.tendered, p.currency)}</b></div>`).join('')}
         ${s.change_usd > 0 ? `<div class="list-row"><span>Change given</span><b>${fmt.money(s.change_usd)}</b></div>` : ''}</div>
       <div><div class="list-row"><span>Subtotal</span><b>${fmt.money(s.subtotal)}</b></div><div class="list-row"><span>Discount</span><b>-${fmt.money(s.discount)}</b></div>
         <div class="list-row"><span>VAT included</span><b>${fmt.money(s.tax)}</b></div><div class="list-row"><span>Total (USD)</span><b>${fmt.money(s.total)}</b></div>
-        <div class="list-row"><span>Total (ZAR @ ${fmt.num(s.zar_rate)})</span><b>${fmt.zar(s.total * s.zar_rate)}</b></div></div>
+        ${Object.entries(s.rates || { ZAR: s.zar_rate }).filter(([code]) => code !== 'USD').map(([code, r]) => `<div class="list-row"><span>Total (${esc(code)} @ ${fmt.num(r)})</span><b>${esc((curOf(code) || { symbol: code }).symbol)} ${fmt.plain(s.total * r)}</b></div>`).join('')}</div>
     </div>`;
   const m = modal({ title: `Sale ${s.number}`, size: 'mid', body, footer: '' });
   m.foot.innerHTML = `<button class="btn" data-r>🖨 Print receipt</button><button class="btn" data-rp>Receipt PDF</button>
@@ -112,16 +112,16 @@ async function closeSessionForm(sessionId, after) {
   const c = r.cash;
   const body = `<dl class="kv" style="margin-bottom:14px"><dt>Cashier</dt><dd>${esc(r.cashier)}</dd><dt>Opened</dt><dd>${esc(r.opened_at)}</dd>
     <dt>Sales</dt><dd>${r.sales} completed${r.voided ? `, ${r.voided} voided` : ''}</dd><dt>Net takings</dt><dd><b>${fmt.money(r.total)}</b></dd>
-    ${r.payments.map((p) => `<dt>${esc(METHODS[p.method].label)}</dt><dd>${p.currency === 'ZAR' ? fmt.zar(p.tendered) : fmt.money(p.tendered)}</dd>`).join('')}
-    <dt>Expected cash USD</dt><dd><b>${fmt.money(c.expected_usd)}</b> <span class="muted small">float + cash − change</span></dd><dt>Expected cash ZAR</dt><dd><b>${fmt.zar(c.expected_zar)}</b></dd></dl>
+    ${r.payments.map((p) => `<dt>${esc(methodOf(p.method).label)}</dt><dd>${fmt.cur(p.tendered, p.currency)}</dd>`).join('')}
+    ${c.by_currency.map((x) => `<dt>Expected cash ${esc(x.code)}</dt><dd><b>${esc(x.symbol)} ${fmt.plain(x.expected)}</b>${x.code === 'USD' ? ' <span class="muted small">float + cash − change</span>' : ''}</dd>`).join('')}</dl>
     <p class="muted small">Count the cash in the drawer and enter it below. Mobile money is not part of the cash count. Closing generates the Z report and cannot be undone.</p>`;
   formModal({
     title: 'Close session & end-of-day', submitLabel: 'Close session & print Z report', size: 'mid',
     fields: [
-      { name: 'counted_usd', label: 'Counted cash — USD', type: 'number', step: '0.01', min: 0, required: true }, { name: 'counted_zar', label: 'Counted cash — ZAR', type: 'number', step: '0.01', min: 0, required: true },
+      ...c.by_currency.map((x) => ({ name: 'counted_' + x.code, label: `Counted cash — ${x.code}`, type: 'number', step: '0.01', min: 0, required: true })),
       { name: 'notes', label: 'Notes (optional)', full: true },
     ],
-    onSubmit: (v) => openDocAsync(async () => { await api.post(`/session/${sessionId}/close`, v); return `/session/${sessionId}/z.html?print=1`; }).then(() => { toast('Session closed — Z report generated', 'ok'); if (after) after(); }),
+    onSubmit: (v) => openDocAsync(async () => { const counted = {}; for (const x of c.by_currency) counted[x.code] = v['counted_' + x.code]; await api.post(`/session/${sessionId}/close`, { counted, notes: v.notes }); return `/session/${sessionId}/z.html?print=1`; }).then(() => { toast('Session closed — Z report generated', 'ok'); if (after) after(); }),
   }).body.insertAdjacentHTML('afterbegin', body);
 }
 
@@ -137,7 +137,8 @@ PAGES.zreports = {
         z_number: (v, r) => (v ? `<b>${esc(v)}</b>` : '<span class="muted">open</span>'),
         close_reason: (v) => (v ? `<span class="badge ${v === 'auto' ? 'low' : 'ok'}">${v === 'auto' ? 'auto' : 'manual'}</span>` : '<span class="muted">—</span>'),
         variance_usd: (v) => (v === null || v === undefined ? '<span class="muted">n/a</span>' : `<span style="color:var(--${v < 0 ? 'bad' : v > 0 ? 'warn' : 'ok'})">${v > 0 ? '+' : ''}${fmt.money(v)}</span>`),
-        variance_zar: (v) => (v === null || v === undefined ? '<span class="muted">n/a</span>' : `<span style="color:var(--${v < 0 ? 'bad' : v > 0 ? 'warn' : 'ok'})">${v > 0 ? '+' : ''}${fmt.zar(v)}</span>`),
+        variance_zar: (v) => (v === null || v === undefined ? '<span class="muted">n/a</span>' : `<span style="color:var(--${v < 0 ? 'bad' : v > 0 ? 'warn' : 'ok'})">${v > 0 ? '+' : ''}${fmt.cur(v, 'ZAR')}</span>`),
+        variance_other_usd: (v) => (v === null || v === undefined ? '<span class="muted">n/a</span>' : `<span style="color:var(--${v < 0 ? 'bad' : v > 0 ? 'warn' : 'ok'})">${v > 0 ? '+' : ''}${fmt.money(v)}</span>`),
       },
       actions: (r) => (r.status === 'closed' ? btn('print', '🖨 Z report') + btn('pdf', 'PDF')
         : btn('print', '🖨 X report') + (r.user_id === session.user.id || has('sessions.close_others') ? btn('close', 'Close', 'danger') : '')),
@@ -160,18 +161,18 @@ PAGES.dashboard = {
     const mTotal = d.methods.reduce((a, m) => a + m.total, 0) || 1;
     view.innerHTML = `
       <div class="grid kpis">
-        <div class="card kpi"><div class="label">Sales today</div><div class="value">${fmt.money(d.today.total)}</div><div class="sub">${d.today.n} transactions · ${fmt.zar(d.today.total * d.zar_rate)}</div></div>
+        <div class="card kpi"><div class="label">Sales today</div><div class="value">${fmt.money(d.today.total)}</div><div class="sub">${d.today.n} transactions${Object.entries(d.rates).map(([code, c]) => ` · ${esc(c.symbol)} ${fmt.plain(d.today.total * c.rate)}`).join('')}</div></div>
         <div class="card kpi"><div class="label">Sales this month</div><div class="value">${fmt.money(d.month.total)}</div><div class="sub">${d.month.n} transactions</div></div>
         ${mgr ? `<div class="card kpi"><div class="label">Profit this month</div><div class="value">${fmt.money(d.month_profit)}</div><div class="sub">excl. VAT</div></div>
         <div class="card kpi"><div class="label">Stock value (cost)</div><div class="value">${fmt.money(d.stock_value)}</div><div class="sub">retail ${fmt.money(d.retail_value)}</div></div>` : ''}
         <div class="card kpi"><div class="label">Low / out of stock</div><div class="value" style="color:${d.low_stock ? 'var(--bad)' : 'inherit'}">${d.low_stock}</div><div class="sub">${d.products} active products</div></div>
-        <div class="card kpi"><div class="label">Customers</div><div class="value">${d.customers}</div><div class="sub">1 USD = R ${fmt.num(d.zar_rate)}</div></div>
+        <div class="card kpi"><div class="label">Customers</div><div class="value">${d.customers}</div><div class="sub">${Object.entries(d.rates).map(([code, c]) => `1 USD = ${esc(c.symbol)} ${fmt.num(c.rate)}`).join(' · ') || 'USD only'}</div></div>
       </div>
       <div class="grid two" style="margin-bottom:16px">
         <div class="card"><div class="card-head"><h2>Sales — last 14 days</h2></div>
           <div class="bars">${d.daily.map((x) => `<div class="bar" title="${x.day}: ${fmt.money(x.total)}"><i style="height:${Math.max((x.total / max) * 100, 1)}%"></i><span>${x.day.slice(8)}</span></div>`).join('')}</div></div>
         <div class="card"><div class="card-head"><h2>Payment methods (month)</h2></div>
-          ${d.methods.length ? d.methods.map((m) => `<div style="margin-bottom:10px"><div class="list-row" style="border:0;padding:0"><span>${esc(METHODS[m.method].label)}</span><b>${fmt.money(m.total)}</b></div><div class="meter"><i style="width:${(m.total / mTotal) * 100}%"></i></div></div>`).join('') : '<p class="muted">No sales yet this month.</p>'}</div>
+          ${d.methods.length ? d.methods.map((m) => `<div style="margin-bottom:10px"><div class="list-row" style="border:0;padding:0"><span>${esc(methodOf(m.method).label)}</span><b>${fmt.money(m.total)}</b></div><div class="meter"><i style="width:${(m.total / mTotal) * 100}%"></i></div></div>`).join('') : '<p class="muted">No sales yet this month.</p>'}</div>
       </div>
       <div class="grid halves">
         <div class="card"><div class="card-head"><h2>Top products (30 days)</h2></div>
@@ -871,6 +872,53 @@ async function userPermissions(u) {
   };
 }
 
+/* ---------- Currencies (inside Settings): USD is the base; the administrator sets every other currency's rate ---------- */
+async function currencyCard(el) {
+  const draw = async () => {
+    try { await loadCurrencies(); } catch (e) { return fail(e); }
+    el.innerHTML = `<div class="card-head"><h2>Currencies &amp; exchange rates</h2><button class="btn primary small" id="addCur">+ Add currency</button></div>
+      <p class="help" style="margin:4px 0 12px">Rates are <b>units of the currency per 1 USD</b>. Each sale records the rates in force when it was made, so changing a rate never alters past sales or reports. Every switched-on currency is offered as a cash payment method and in opening / closing cash counts.</p>
+      <div class="table-wrap"><table class="dt"><thead><tr><th>Code</th><th>Name</th><th>Symbol</th><th class="num">1 USD =</th><th>Status</th><th>Updated</th><th></th></tr></thead><tbody>
+      ${session.currencies.map((c) => `<tr data-code="${esc(c.code)}"><td><b>${esc(c.code)}</b></td><td>${esc(c.name)}</td><td>${esc(c.symbol)}</td>
+        <td class="num">${c.code === 'USD' ? '1 <span class="muted small">(base)</span>' : `<input type="number" data-rate step="any" min="0.000001" value="${c.rate}" style="width:120px;text-align:right" aria-label="${esc(c.code)} rate"> ${esc(c.code)}`}</td>
+        <td>${c.code === 'USD' ? '<span class="badge active">Always on</span>' : `<label class="check"><input type="checkbox" data-active ${c.active ? 'checked' : ''}> ${c.active ? 'On' : 'Off'}</label>`}</td>
+        <td class="muted small">${esc(fmt.dt(c.updated_at))}</td>
+        <td class="num">${c.code === 'USD' ? '' : '<button class="btn small primary" data-save>Save rate</button> <button class="btn small ghost" data-edit>Edit</button> <button class="btn small ghost danger" data-del>Delete</button>'}</td></tr>`).join('')}
+      </tbody></table></div>`;
+  };
+  const edit = (c) => {
+    const creating = !c;
+    formModal({
+      title: creating ? 'Add currency' : `Edit ${c.code}`, values: c || { rate: '', symbol: '' },
+      fields: [
+        ...(creating ? [{ name: 'code', label: 'Code (3 letters, e.g. BWP)', required: true }] : []),
+        { name: 'name', label: 'Name', required: true }, { name: 'symbol', label: 'Symbol (e.g. P)', help: 'Shown on receipts and in the POS. Defaults to the code.' },
+        { name: 'rate', label: 'Units per 1 USD', type: 'number', step: 'any', min: 0.000001, required: true, help: 'How much of this currency equals 1 US dollar.' },
+      ],
+      onSubmit: async (v) => { await (creating ? api.post('/currencies', v) : api.put('/currencies/' + c.code, v)); toast(creating ? 'Currency added' : 'Currency updated', 'ok'); await draw(); },
+    });
+  };
+  el.addEventListener('click', async (e) => {
+    if (e.target.closest('#addCur')) return edit(null);
+    const tr = e.target.closest('tr[data-code]'); if (!tr) return;
+    const code = tr.dataset.code, c = curOf(code);
+    try {
+      if (e.target.closest('[data-save]')) { await api.put('/currencies/' + code, { rate: $('[data-rate]', tr).value }); toast(`${code} rate saved`, 'ok'); await draw(); }
+      else if (e.target.closest('[data-edit]')) edit(c);
+      else if (e.target.closest('[data-del]')) {
+        if (await confirmDialog({ title: `Delete ${code}?`, message: `Delete ${c.name}? This only works if it has never been used; otherwise switch it off instead.`, confirmLabel: 'Delete', danger: true })) { await api.del('/currencies/' + code); toast(`${code} deleted`, 'ok'); await draw(); }
+      }
+    } catch (err) { fail(err); }
+  });
+  el.addEventListener('change', async (e) => {
+    const cb = e.target.closest('[data-active]'); if (!cb) return;
+    const code = cb.closest('tr').dataset.code;
+    try { await api.put('/currencies/' + code, { active: cb.checked ? 1 : 0 }); toast(`${code} switched ${cb.checked ? 'on' : 'off'}`, 'ok'); } catch (err) { fail(err); }
+    await draw();
+  });
+  await draw();
+}
+
 /* ---------- Settings ---------- */
 PAGES.settings = {
   title: 'Settings', icon: '⚙', perm: 'settings.manage', group: 'Admin',
@@ -884,12 +932,14 @@ PAGES.settings = {
         ${f('business_tin', 'TIN (ZIMRA Tax Identification No.)')}${f('business_vat', 'VAT registration number')}
         <div class="full">${f('receipt_footer', 'Receipt footer message')}</div></div></div>
       <div class="card"><h2>Currency, tax &amp; controls</h2><div class="form-grid" style="margin-top:12px">
-        ${f('zar_rate', '1 USD = ZAR', 'number', 'step="0.0001" min="0.0001" required')}${f('vat_rate', 'Default VAT rate %', 'number', 'step="0.01" min="0" max="100"')}
+        ${f('vat_rate', 'Default VAT rate %', 'number', 'step="0.01" min="0" max="100"')}
         ${f('max_cashier_discount_pct', 'Max discount % (users without the unlimited-discount permission)', 'number', 'step="0.01" min="0" max="100"')}
         <label class="check" style="align-self:end"><input type="checkbox" name="allow_negative_stock" ${s.allow_negative_stock === '1' ? 'checked' : ''}> Allow selling below zero stock</label>
         ${f('fiscal_device_serial', 'Fiscal device serial no.')}${f('fiscal_day', 'Current fiscal day')}
-        <div class="full help">The ZAR rate is applied to every sale at the moment of payment and printed on receipts. Fiscal fields appear on tax invoices.</div></div></div>
-      <div style="grid-column:1/-1"><button class="btn primary" type="submit">Save settings</button></div></form>`;
+        <div class="full help">Fiscal fields appear on tax invoices. Exchange rates are managed under Currencies below.</div></div></div>
+      <div style="grid-column:1/-1"><button class="btn primary" type="submit">Save settings</button></div></form>
+    <div class="card" id="curCard" style="margin-top:16px"></div>`;
+    currencyCard($('#curCard', view));
     $('#sf', view).addEventListener('submit', async (e) => {
       e.preventDefault();
       const body = Object.fromEntries(new FormData(e.target));

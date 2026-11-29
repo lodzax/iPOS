@@ -13,13 +13,12 @@ function openSessionScreen(view) {
   view.innerHTML = `<form class="card" style="max-width:480px;margin:6vh auto;display:flex;flex-direction:column;gap:14px">
     <h2>Open POS session</h2>
     <p class="muted" style="margin:0">Count the cash in your drawer and enter the opening float. A session closes automatically after 24 hours, and a Z end-of-day report is generated whenever it closes.</p>
-    <div class="form-grid"><label>Opening float (USD)<input name="float_usd" type="number" min="0" step="0.01" value="0"></label>
-      <label>Opening float (ZAR)<input name="float_zar" type="number" min="0" step="0.01" value="0"></label></div>
+    <div class="form-grid">${curActive().map((c) => `<label>Opening float (${esc(c.code)})<input data-cur="${esc(c.code)}" type="number" min="0" step="0.01" value="0"></label>`).join('')}</div>
     <div class="error hidden"></div><button class="btn primary lg" type="submit">Open session &amp; start selling</button></form>`;
   const f = $('form', view);
   f.addEventListener('submit', async (e) => {
     e.preventDefault();
-    try { await api.post('/session/open', { float_usd: f.float_usd.value, float_zar: f.float_zar.value }); route(); } catch (err) { const b = $('.error', f); b.textContent = err.message; b.classList.remove('hidden'); }
+    try { await api.post('/session/open', { float: Object.fromEntries($$('[data-cur]', f).map((i) => [i.dataset.cur, i.value])) }); route(); } catch (err) { const b = $('.error', f); b.textContent = err.message; b.classList.remove('hidden'); }
   });
 }
 
@@ -30,7 +29,6 @@ async function posScreen(view, sess) {
     const LIMIT = 40;
     const HELD_KEY = 'pos_held_' + session.user.id;
     const cats = await lookup('categories', true);
-    const rate = () => Number(session.settings.zar_rate) || 1;
 
     view.innerHTML = `<div class="sess-bar"><span><b>Session #${sess.id}</b> · opened ${esc(fmt.dt(sess.opened_at))} · ${esc(sess.cashier)} · auto-closes in <b id="cd"></b></span>
       <span><button class="btn small" id="xrep">X report</button> <button class="btn small danger" id="endsess">Close session</button></span></div>
@@ -52,7 +50,7 @@ async function posScreen(view, sess) {
           ${has('pos.discount') ? '<div class="row"><span>Discount</span><span class="disc"><select id="dMode"><option value="amt">$</option><option value="pct">%</option></select><input id="dVal" type="number" min="0" step="0.01" placeholder="0.00"></span></div>' : ''}
           <div class="row muted small"><span>VAT included</span><span id="sTax"></span></div>
           <div class="row grand"><span>Total</span><span id="sTot"></span></div>
-          <div class="row muted"><span id="zarLbl"></span><b id="sZar"></b></div>
+          <div id="sOther"></div>
         </div>
         <div class="cart-actions"><button class="btn" id="hold">Hold</button><button class="btn danger" id="clear">Clear</button><button class="btn primary lg" id="charge">Charge (F9)</button></div>
       </div></section></div>`;
@@ -165,8 +163,7 @@ async function posScreen(view, sess) {
       $('#sSub', view).textContent = fmt.money(subtotal());
       $('#sTax', view).textContent = fmt.money(taxOf());
       $('#sTot', view).textContent = fmt.money(total());
-      $('#zarLbl', view).textContent = `ZAR @ ${fmt.num(rate())}`;
-      $('#sZar', view).textContent = fmt.zar(total() * rate());
+      $('#sOther', view).innerHTML = curActive().filter((c) => c.code !== 'USD').map((c) => `<div class="row muted"><span>${esc(c.code)} @ ${fmt.num(c.rate)}</span><b>${fmt.cur(total() * c.rate, c.code)}</b></div>`).join('');
       $('#charge', view).disabled = !S.cart.length;
     }
     $('#lines', view).addEventListener('click', (e) => {
@@ -260,12 +257,12 @@ async function posScreen(view, sess) {
       const paidUsd = () => round2(pays.reduce((a, p) => a + p.usd, 0));
       const remaining = () => round2(Math.max(due - paidUsd(), 0));
       const changeUsd = () => round2(Math.max(paidUsd() - due, 0));
-      const cashUsd = () => round2(pays.filter((p) => METHODS[p.method].cash).reduce((a, p) => a + p.usd, 0));
+      const cashUsd = () => round2(pays.filter((p) => methodOf(p.method).cash).reduce((a, p) => a + p.usd, 0));
 
       const body = document.createElement('div');
       body.innerHTML = `
-        <div class="pay-summary"><div class="row"><span>Amount due</span><span class="big">${fmt.money(due)}</span></div><div class="row muted"><span>ZAR equivalent @ ${fmt.num(rate())}</span><b>${fmt.zar(due * rate())}</b></div></div>
-        <div class="pay-methods" id="pm">${Object.entries(METHODS).map(([k, m]) => `<button type="button" data-m="${k}" class="${k === method ? 'on' : ''}">${m.label}</button>`).join('')}</div>
+        <div class="pay-summary"><div class="row"><span>Amount due</span><span class="big">${fmt.money(due)}</span></div>${curActive().filter((c) => c.code !== 'USD').map((c) => `<div class="row muted"><span>${esc(c.code)} equivalent @ ${fmt.num(c.rate)}</span><b>${fmt.cur(due * c.rate, c.code)}</b></div>`).join('')}</div>
+        <div class="pay-methods" id="pm">${activeMethodKeys().map((k) => `<button type="button" data-m="${k}" class="${k === method ? 'on' : ''}">${esc(methodOf(k).label)}</button>`).join('')}</div>
         <form id="pf"><div class="form-grid">
           <label><span id="amtLbl">Amount tendered (USD)</span><input id="amt" type="number" step="0.01" min="0.01" inputmode="decimal" autocomplete="off"></label>
           <div id="mobFields" class="hidden" style="display:contents">
@@ -282,15 +279,16 @@ async function posScreen(view, sess) {
       const err = (t) => { const e = $b('#perr'); e.textContent = t || ''; e.classList.toggle('hidden', !t); };
 
       const setMethod = (k) => {
-        method = k; const mm = METHODS[k];
+        method = k; const mm = methodOf(k);
         $$('#pm button', body).forEach((b) => b.classList.toggle('on', b.dataset.m === k));
         $b('#amtLbl').textContent = `Amount tendered (${mm.currency})`;
         $b('#mobFields').classList.toggle('hidden', !mm.mobile); $b('#mobFields').style.display = mm.mobile ? 'contents' : 'none';
         const rem = remaining();
-        const exact = mm.currency === 'ZAR' ? Math.ceil(rem * rate() * 100 - 1e-6) / 100 : rem;
-        const denoms = mm.currency === 'ZAR' ? [20, 50, 100, 200] : mm.cash ? [1, 5, 10, 20, 50, 100] : [];
-        $b('#quick').innerHTML = rem > 0 ? `<button type="button" class="btn small primary" data-fill="${exact}">Exact ${mm.currency === 'ZAR' ? fmt.zar(exact) : fmt.money(exact)}</button> ` +
-          denoms.map((d) => `<button type="button" class="btn small" data-fill="${d}">${mm.currency === 'ZAR' ? 'R' : '$'}${d}</button>`).join(' ') : '';
+        const foreign = mm.currency !== 'USD';
+        const exact = foreign ? Math.ceil(rem * rateOf(mm.currency) * 100 - 1e-6) / 100 : rem;
+        const denoms = foreign ? [10, 20, 50, 100, 200] : mm.cash ? [1, 5, 10, 20, 50, 100] : [];
+        $b('#quick').innerHTML = rem > 0 ? `<button type="button" class="btn small primary" data-fill="${exact}">Exact ${fmt.cur(exact, mm.currency)}</button> ` +
+          denoms.map((d) => `<button type="button" class="btn small" data-fill="${d}">${esc(symOf(mm.currency))}${d}</button>`).join(' ') : '';
         $b('#amt').value = rem > 0 ? exact : '';
         $b('#amt').focus(); $b('#amt').select();
       };
@@ -298,11 +296,11 @@ async function posScreen(view, sess) {
       $b('#quick').addEventListener('click', (e) => { const b = e.target.closest('[data-fill]'); if (b) { $b('#amt').value = b.dataset.fill; $b('#amt').focus(); } });
 
       const refresh = () => {
-        $b('#plist').innerHTML = pays.map((p, i) => `<div class="list-row"><span>${esc(METHODS[p.method].label)}${p.reference ? ` <span class="muted small">${esc(p.reference)}</span>` : ''}</span>
-          <span><b>${p.currency === 'ZAR' ? fmt.zar(p.amount) : fmt.money(p.amount)}</b>${p.currency === 'ZAR' ? ` <span class="muted small">(${fmt.money(p.usd)})</span>` : ''} <button class="btn small ghost danger" data-rm="${i}">✕</button></span></div>`).join('');
+        $b('#plist').innerHTML = pays.map((p, i) => `<div class="list-row"><span>${esc(methodOf(p.method).label)}${p.reference ? ` <span class="muted small">${esc(p.reference)}</span>` : ''}</span>
+          <span><b>${fmt.cur(p.amount, p.currency)}</b>${p.currency !== 'USD' ? ` <span class="muted small">(${fmt.money(p.usd)})</span>` : ''} <button class="btn small ghost danger" data-rm="${i}">✕</button></span></div>`).join('');
         const rem = remaining(), ch = changeUsd();
         $b('#psum').innerHTML = `<div class="row"><span>Paid</span><b>${fmt.money(paidUsd())}</b></div>
-          <div class="row ${rem > 0 ? '' : 'muted'}"><span>Remaining</span><b class="${rem > 0 ? 'big' : ''}">${fmt.money(rem)} <span class="muted small">/ ${fmt.zar(rem * rate())}</span></b></div>
+          <div class="row ${rem > 0 ? '' : 'muted'}"><span>Remaining</span><b class="${rem > 0 ? 'big' : ''}">${fmt.money(rem)} <span class="muted small">${curActive().filter((c) => c.code !== 'USD').map((c) => `/ ${fmt.cur(rem * c.rate, c.code)}`).join(' ')}</span></b></div>
           ${ch > 0 ? `<div class="row"><span>Change due (USD)</span><b class="big" style="color:var(--ok)">${fmt.money(ch)}</b></div>` : ''}`;
         doneBtn.disabled = !(rem <= 0.005 && pays.length);
         setMethod(method);
@@ -311,10 +309,10 @@ async function posScreen(view, sess) {
 
       $b('#pf').addEventListener('submit', (e) => {
         e.preventDefault(); err('');
-        const mm = METHODS[method];
+        const mm = methodOf(method);
         const amount = round2(Number($b('#amt').value));
         if (!(amount > 0)) return err('Enter the amount tendered');
-        const usd = round2(mm.currency === 'ZAR' ? amount / rate() : amount);
+        const usd = round2(amount / rateOf(mm.currency));
         const p = { method, currency: mm.currency, amount, usd };
         if (mm.mobile) {
           p.phone = $b('#phone').value.trim(); p.reference = $b('#ref').value.trim();
@@ -347,7 +345,7 @@ async function posScreen(view, sess) {
     function saleComplete(res) {
       const body = document.createElement('div');
       body.innerHTML = `<div class="change-box"><div>Sale ${esc(res.number)} complete</div><div class="big">${fmt.money(res.total)}</div></div>
-        ${res.change_usd > 0 ? `<div class="pay-summary"><div class="row"><span>Change to give (USD)</span><span class="big">${fmt.money(res.change_usd)}</span></div><div class="row muted"><span>ZAR equivalent</span><b>${fmt.zar(res.change_usd * rate())}</b></div></div>` : ''}
+        ${res.change_usd > 0 ? `<div class="pay-summary"><div class="row"><span>Change to give (USD)</span><span class="big">${fmt.money(res.change_usd)}</span></div>${curActive().filter((c) => c.code !== 'USD').map((c) => `<div class="row muted"><span>${esc(c.code)} equivalent</span><b>${fmt.cur(res.change_usd * c.rate, c.code)}</b></div>`).join('')}</div>` : ''}
         <div class="grid halves" style="margin-top:14px">
           <button class="btn lg" data-p="r">🖨 Print receipt</button>${has('sales.invoice') ? '<button class="btn lg" data-p="i">Fiscal tax invoice</button>' : '<span></span>'}
           <button class="btn" data-p="rp">Receipt PDF</button><button class="btn" data-p="v">View sale</button></div>`;

@@ -73,7 +73,7 @@ db.prepare('UPDATE purchase_orders SET total = ? WHERE id = ?').run(40 * 7.5 + 2
 
 // 14 days of sample sales
 const cashier = db.prepare('SELECT * FROM users WHERE username = ?').get('cashier');
-const methods = [['cash_usd'], ['cash_zar'], ['ecocash'], ['onemoney'], ['innbucks'], ['cash_usd']];
+const methods = [['cash_usd'], ['cash_zar'], ['ecocash'], ['onemoney'], ['innbucks'], ['cash_bwp'], ['cash_usd']];
 let seed = 7;
 const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
 for (let day = 13; day >= 0; day--) {
@@ -87,6 +87,7 @@ for (let day = 13; day >= 0; day--) {
     const total = uniq.reduce((a, i) => a + db.prepare('SELECT price FROM products WHERE id=?').get(i.product_id).price * i.qty, 0);
     const m = methods[Math.floor(rnd() * methods.length)][0];
     const pay = m === 'cash_zar' ? { method: m, amount: Math.ceil(total * 18.5 * 100) / 100 + 5 }
+      : m === 'cash_bwp' ? { method: m, amount: Math.ceil(total * 13.5) }
       : m === 'cash_usd' ? { method: m, amount: Math.ceil(total) }
       : { method: m, amount: Math.round(total * 100) / 100, phone: '0771234567', reference: `TX${Math.floor(rnd() * 1e8)}` };
     try {
@@ -98,7 +99,8 @@ for (let day = 13; day >= 0; day--) {
   // end of day: close the shift with a small cash variance, which generates the stored Z report
   db.prepare(`UPDATE pos_sessions SET opened_at = datetime(date('now','localtime','-${day} day'), '+7 hours', '+30 minutes') WHERE id = ?`).run(sid);
   const exp = computeReport(sid, 'X').cash;
-  closeSession(sid, { counted_usd: Math.max(exp.expected_usd - (day % 3 === 0 ? 0.5 : 0), 0), counted_zar: exp.expected_zar }, null,
+  const counted = Object.fromEntries(exp.by_currency.map((c) => [c.code, c.code === 'USD' ? Math.max(c.expected - (day % 3 === 0 ? 0.5 : 0), 0) : c.expected]));
+  closeSession(sid, { counted }, null,
     { reason: 'manual', at: db.prepare(`SELECT datetime(date('now','localtime','-${day} day'), '+19 hours') t`).get().t });
 }
 console.log('Demo data loaded.\n  admin/admin123   manager/manager123   cashier/cashier123\nChange these passwords before real use.');

@@ -30,6 +30,7 @@ async function route() {
 async function startApp(user) {
   session.user = user;
   session.settings = await api.get('/settings');
+  await loadCurrencies();
   $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
   $('#brandName').textContent = session.settings.business_name;

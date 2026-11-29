@@ -105,7 +105,7 @@ class DataTable {
       case 'default': return v ? '<span class="badge ok">Default</span>' : '<span class="muted">—</span>';
       case 'active': return `<span class="badge ${v ? 'active' : 'inactive'}">${v ? 'Active' : 'Inactive'}</span>`;
       case 'status': return `<span class="badge ${esc(v)}">${esc(v)}</span>`;
-      case 'method': return esc((METHODS[v] || {}).label || v);
+      case 'method': return esc(methodOf(v).label);
       default: return esc(v);
     }
   }

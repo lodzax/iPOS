@@ -44,23 +44,29 @@ function lines(r) {
   hr();
   h('PAYMENTS RECEIVED');
   if (!r.payments.length) row('None', '');
+  const sy = (code) => (r.cash.by_currency && (r.cash.by_currency.find((x) => x.code === code) || {}).symbol) || { USD: '$', ZAR: 'R' }[code] || code;
   r.payments.forEach((p) => {
-    row(`${METHOD_LABELS[p.method]} x${p.count}`, `${p.currency === 'ZAR' ? 'R ' : '$ '}${fmtMoney(p.tendered)}`);
-    if (p.currency === 'ZAR') row('   USD value', fmtMoney(p.usd));
+    row(`${METHOD_LABELS[p.method]} x${p.count}`, `${sy(p.currency)} ${fmtMoney(p.tendered)}`);
+    if (p.currency !== 'USD') row('   USD value', fmtMoney(p.usd));
   });
   row('Change given (USD)', fmtMoney(r.change_usd));
   hr();
   h('CASH DRAWER');
   const k = r.cash;
-  row('Opening float USD', fmtMoney(r.float_usd));
-  row('Opening float ZAR', 'R ' + fmtMoney(r.float_zar));
-  row('Expected USD', fmtMoney(k.expected_usd), true);
-  row('Expected ZAR', 'R ' + fmtMoney(k.expected_zar), true);
-  if (k.counted_usd === null) {
+  // reports closed before multi-currency support only carry USD and ZAR figures
+  const by = k.by_currency || [
+    { code: 'USD', symbol: '$', float: r.float_usd, expected: k.expected_usd, counted: k.counted_usd, variance: k.variance_usd },
+    { code: 'ZAR', symbol: 'R', float: r.float_zar, expected: k.expected_zar, counted: k.counted_zar, variance: k.variance_zar },
+  ];
+  for (const x of by) row(`Opening float ${x.code}`, `${x.symbol} ${fmtMoney(x.float)}`);
+  for (const x of by) row(`Expected ${x.code}`, `${x.symbol} ${fmtMoney(x.expected)}`, true);
+  if (by.every((x) => x.counted === null || x.counted === undefined)) {
     c(r.kind === 'Z' ? 'Cash not counted (auto-closed)' : 'Cash not yet counted');
   } else {
-    row('Counted USD', fmtMoney(k.counted_usd)); row('Variance USD', signed(k.variance_usd), true);
-    row('Counted ZAR', 'R ' + fmtMoney(k.counted_zar)); row('Variance ZAR', signed(k.variance_zar), true);
+    for (const x of by) {
+      if (x.counted === null || x.counted === undefined) continue;
+      row(`Counted ${x.code}`, `${x.symbol} ${fmtMoney(x.counted)}`); row(`Variance ${x.code}`, signed(x.variance), true);
+    }
   }
   if (r.notes) { hr(); h('NOTES'); c(r.notes); }
   hr();

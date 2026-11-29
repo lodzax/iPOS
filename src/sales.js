@@ -4,13 +4,7 @@ const { HttpError, round2 } = require('./util');
 const { currentSession } = require('./session');
 const { can } = require('./perms');
 
-const METHODS = {
-  cash_usd: { currency: 'USD', cash: true },
-  cash_zar: { currency: 'ZAR', cash: true },
-  ecocash: { currency: 'USD', cash: false, mobile: true },
-  onemoney: { currency: 'USD', cash: false, mobile: true },
-  innbucks: { currency: 'USD', cash: false, mobile: true },
-};
+const cur = require('./currency');
 
 /** Everything needed to print a receipt / invoice for a sale. */
 function loadSale(id) {
@@ -23,6 +17,8 @@ function loadSale(id) {
   s.payments = db.prepare('SELECT * FROM payments WHERE sale_id = ? ORDER BY id').all(id);
   s.invoice = db.prepare('SELECT * FROM fiscal_invoices WHERE sale_id = ?').get(id) || null;
   s.settings = getSettings();
+  s.rates = cur.saleRates(s);
+  s.currencies = Object.fromEntries(cur.list().map((c) => [c.code, c.symbol]));
   s.vat = {};
   for (const i of s.items) {
     const v = (s.vat[i.tax_rate] ||= { net: 0, tax: 0 });
@@ -38,8 +34,7 @@ function loadSale(id) {
  */
 function createSale(body, user) {
   const settings = getSettings();
-  const rate = Number(settings.zar_rate);
-  if (!(rate > 0)) throw new HttpError(400, 'ZAR exchange rate is not configured');
+  const rates = cur.activeRates();   // snapshot: every active currency's rate at the moment of sale
   if (!Array.isArray(body.items) || !body.items.length) throw new HttpError(400, 'The cart is empty');
   if (!Array.isArray(body.payments) || !body.payments.length) throw new HttpError(400, 'At least one payment is required');
 
@@ -85,11 +80,11 @@ function createSale(body, user) {
 
     // payments
     const pays = body.payments.map((p) => {
-      const m = METHODS[p.method];
-      if (!m) throw new HttpError(400, 'Unsupported payment method');
+      const m = cur.methodInfo(p.method);
+      if (!m) throw new HttpError(400, 'Unsupported payment method, or that currency is switched off');
       const amount = Number(p.amount);
       if (!(amount > 0) || !Number.isFinite(amount)) throw new HttpError(400, 'Invalid payment amount');
-      const r = m.currency === 'ZAR' ? rate : 1;
+      const r = rates[m.currency];
       const phone = String(p.phone || '').replace(/[\s()-]/g, '');
       const reference = String(p.reference || '').trim().slice(0, 60);
       if (m.mobile) {
@@ -114,8 +109,8 @@ function createSale(body, user) {
 
     const number = nextNumber('sale', 'S-');
     const saleId = db.prepare(
-      'INSERT INTO sales(number,customer_id,user_id,session_id,subtotal,discount,total,tax,zar_rate,change_usd) VALUES (?,?,?,?,?,?,?,?,?,?)'
-    ).run(number, customerId, user.id, session.id, subtotal, discount, total, tax, rate, change).lastInsertRowid;
+      'INSERT INTO sales(number,customer_id,user_id,session_id,subtotal,discount,total,tax,zar_rate,change_usd,rates) VALUES (?,?,?,?,?,?,?,?,?,?,?)'
+    ).run(number, customerId, user.id, session.id, subtotal, discount, total, tax, rates.ZAR || 0, change, JSON.stringify(rates)).lastInsertRowid;
 
     const insItem = db.prepare('INSERT INTO sale_items(sale_id,product_id,sku,name,qty,price,cost,tax_rate,discount,total,tax) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
     for (const l of lines) {
@@ -169,4 +164,4 @@ function issueInvoice(saleId, body, user) {
   })();
 }
 
-module.exports = { loadSale, createSale, voidSale, issueInvoice, METHODS };
+module.exports = { loadSale, createSale, voidSale, issueInvoice };

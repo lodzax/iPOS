@@ -229,6 +229,35 @@ const DEFAULT_SETTINGS = {
 const insSetting = db.prepare('INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)');
 for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) insSetting.run(k, v);
 
+// ---- currencies: USD is the base (rate 1); every other currency's rate is "units per 1 USD", set by the administrator.
+db.exec(`
+CREATE TABLE IF NOT EXISTS currencies (
+  code TEXT PRIMARY KEY CHECK (code GLOB '[A-Z][A-Z][A-Z]'),
+  name TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  rate REAL NOT NULL CHECK (rate > 0),
+  active INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL DEFAULT (${NOW})
+);`);
+if (!db.prepare('SELECT 1 FROM currencies').get()) {
+  const zar = Number(db.prepare("SELECT value FROM settings WHERE key = 'zar_rate'").get()?.value) || 18.5;
+  const ins = db.prepare('INSERT INTO currencies(code,name,symbol,rate) VALUES (?,?,?,?)');
+  ins.run('USD', 'US Dollar', '$', 1); ins.run('ZAR', 'South African Rand', 'R', zar); ins.run('BWP', 'Botswana Pula', 'P', 13.5);
+}
+// payments.method used to be restricted to five fixed values; any currency now needs cash_<code>, so drop that CHECK.
+if (/CHECK\s*\(\s*method\s+IN/i.test(db.prepare("SELECT sql FROM sqlite_master WHERE name = 'payments'").get().sql)) {
+  db.transaction(() => {
+    db.exec(`CREATE TABLE payments_new (
+      id INTEGER PRIMARY KEY, sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE, method TEXT NOT NULL, currency TEXT NOT NULL,
+      tendered REAL NOT NULL, rate REAL NOT NULL, amount_usd REAL NOT NULL, reference TEXT, phone TEXT);
+      INSERT INTO payments_new SELECT id,sale_id,method,currency,tendered,rate,amount_usd,reference,phone FROM payments;
+      DROP TABLE payments; ALTER TABLE payments_new RENAME TO payments;
+      CREATE INDEX IF NOT EXISTS idx_payments_sale ON payments(sale_id);`);
+  })();
+}
+for (const [tbl, col, ddl] of [['sales', 'rates', 'TEXT'], ['pos_sessions', 'float_cash', 'TEXT'], ['pos_sessions', 'counted_cash', 'TEXT']])
+  if (!db.prepare(`PRAGMA table_info(${tbl})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${tbl} ADD COLUMN ${col} ${ddl}`);
+
 function getSettings() {
   const out = {};
   for (const r of db.prepare('SELECT key,value FROM settings').all()) out[r.key] = r.value;

@@ -2,9 +2,11 @@ const PDFDocument = require('pdfkit');
 const QRCode = require('qrcode');
 const { fmtMoney, round2 } = require('./util');
 
-const METHOD_LABELS = {
-  cash_usd: 'Cash (USD)', cash_zar: 'Cash (ZAR)', ecocash: 'EcoCash', onemoney: 'OneMoney', innbucks: 'InnBucks',
-};
+const { methodLabel } = require('./currency');
+const METHOD_LABELS = new Proxy({}, { get: (_, k) => methodLabel(String(k)) });   // cash_<code> works for any currency
+/** A sale's amount in each non-USD currency at the rates recorded when it was made. */
+const sym = (s, code) => (s.currencies && s.currencies[code]) || code;
+const equivalents = (s) => Object.entries(s.rates || {}).filter(([code]) => code !== 'USD').map(([code, r]) => ({ code, rate: r, symbol: sym(s, code), amount: s.total * r }));
 const INK = '#1f2933';
 const MUTED = '#6b7280';
 const BRAND = '#1d4ed8';
@@ -144,11 +146,10 @@ function drawReceipt(doc, s) {
   row('Subtotal', fmtMoney(s.subtotal));
   if (s.discount > 0) row('Discount', `-${fmtMoney(s.discount)}`);
   row('TOTAL (USD)', fmtMoney(s.total), { bold: true, size: 10 });
-  row(`Total (ZAR @ ${num(s.zar_rate)})`, `R ${fmtMoney(s.total * s.zar_rate)}`);
+  for (const e of equivalents(s)) row(`Total (${e.code} @ ${num(e.rate)})`, `${e.symbol} ${fmtMoney(e.amount)}`);
   line();
   for (const p of s.payments) {
-    const sym = p.currency === 'ZAR' ? 'R ' : '$ ';
-    row(METHOD_LABELS[p.method] + (p.reference ? ` (${p.reference})` : ''), sym + fmtMoney(p.tendered));
+    row(METHOD_LABELS[p.method] + (p.reference ? ` (${p.reference})` : ''), sym(s, p.currency) + ' ' + fmtMoney(p.tendered));
   }
   if (s.change_usd > 0) row('Change (USD)', fmtMoney(s.change_usd), { bold: true });
   line();
@@ -254,7 +255,7 @@ async function invoicePdf(res, s) {
   }
   trow('Total VAT', fmtMoney(s.tax));
   trow('TOTAL DUE (USD)', fmtMoney(s.total), true);
-  trow(`ZAR equivalent @ ${num(s.zar_rate)}`, `R ${fmtMoney(s.total * s.zar_rate)}`);
+  for (const e of equivalents(s)) trow(`${e.code} equivalent @ ${num(e.rate)}`, `${e.symbol} ${fmtMoney(e.amount)}`);
 
   // payments + QR on the left
   let py = ty;
@@ -262,7 +263,7 @@ async function invoicePdf(res, s) {
   py += 14;
   doc.font('Helvetica').fontSize(8.5);
   for (const p of s.payments) {
-    doc.text(`${METHOD_LABELS[p.method]}${p.reference ? ` — ref ${p.reference}` : ''}: ${p.currency === 'ZAR' ? 'R' : '$'}${fmtMoney(p.tendered)}`, left, py, { width: W * 0.5 });
+    doc.text(`${METHOD_LABELS[p.method]}${p.reference ? ` — ref ${p.reference}` : ''}: ${sym(s, p.currency)}${fmtMoney(p.tendered)}`, left, py, { width: W * 0.5 });
     py = doc.y + 2;
   }
   if (s.change_usd > 0) { doc.text(`Change given: $${fmtMoney(s.change_usd)}`, left, py); py = doc.y + 2; }
@@ -324,4 +325,4 @@ function purchaseOrderPdf(res, po, settings) {
   sendPdf(res, `${po.number}.pdf`, doc);
 }
 
-module.exports = { sendPdf, RW, tableReport, receiptPdf, invoicePdf, purchaseOrderPdf, qrPayload, METHOD_LABELS };
+module.exports = { sendPdf, RW, tableReport, receiptPdf, invoicePdf, purchaseOrderPdf, qrPayload, METHOD_LABELS, equivalents, sym };

@@ -203,7 +203,8 @@ const datasets = {
                  (SELECT COUNT(*) FROM sales x WHERE x.session_id = s.id AND x.status = 'completed') AS sales_count,
                  (SELECT COALESCE(SUM(total),0) FROM sales x WHERE x.session_id = s.id AND x.status = 'completed') AS total,
                  json_extract(s.report, '$.cash.variance_usd') AS variance_usd,
-                 json_extract(s.report, '$.cash.variance_zar') AS variance_zar
+                 json_extract(s.report, '$.cash.variance_zar') AS variance_zar,
+                 json_extract(s.report, '$.cash.variance_other_usd') AS variance_other_usd
           FROM pos_sessions s JOIN users u ON u.id = s.user_id`,
     search: ['z_number', 'cashier'],
     filters: { status: (v) => ['status = ?', v], user_id: (v) => ['user_id = ?', v], close_reason: (v) => ['close_reason = ?', v], ...dateFilters('opened_at') },
@@ -211,7 +212,7 @@ const datasets = {
       { key: 'z_number', label: 'Z #', w: 1 }, { key: 'cashier', label: 'Cashier', w: 1.4 }, { key: 'opened_at', label: 'Opened', type: 'datetime', w: 1.5 },
       { key: 'closed_at', label: 'Closed', type: 'datetime', w: 1.5 }, { key: 'close_reason', label: 'Closed', type: 'status', w: 0.8 },
       { key: 'sales_count', label: 'Sales', type: 'int', w: 0.7, sum: true }, { key: 'total', label: 'Takings', type: 'money', w: 1, sum: true },
-      { key: 'variance_usd', label: 'USD var.', type: 'money', w: 0.9 }, { key: 'variance_zar', label: 'ZAR var.', type: 'money', w: 0.9 },
+      { key: 'variance_usd', label: 'USD var.', type: 'money', w: 0.9 }, { key: 'variance_zar', label: 'ZAR var.', type: 'money', w: 0.9 }, { key: 'variance_other_usd', label: 'Other var. (USD eq.)', type: 'money', w: 1.1 },
       { key: 'status', label: 'Status', type: 'status', w: 0.8 },
     ],
   },
