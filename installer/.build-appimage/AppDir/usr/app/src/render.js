@@ -1,0 +1,75 @@
+/** Server-rendered, print-optimised HTML for POS receipts and fiscal tax invoices. */
+const QRCode = require('qrcode');
+const { esc, fmtMoney } = require('./util');
+const { METHOD_LABELS, qrPayload, equivalents, sym } = require('./pdf');
+
+const n3 = (n) => String(Number(Number(n).toFixed(3)));
+
+function page({ title, body, css, autoPrint }) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(title)}</title><link rel="stylesheet" href="/css/print.css"><style>${css || ''}</style></head>
+<body>${body}<div class="noprint bar"><button id="printBtn">Print</button><button id="closeBtn">Close</button></div>
+<script src="/js/print.js"${autoPrint ? ' data-auto="1"' : ''}></script></body></html>`;
+}
+
+function receiptHtml(s, autoPrint) {
+  const st = s.settings;
+  const rows = s.items.map((i) => `
+    <div class="item"><div>${esc(i.name)}</div>
+    <div class="r"><span>${n3(i.qty)} x ${fmtMoney(i.price)} ${i.tax_rate > 0 ? '[A]' : '[B]'}</span><span>${fmtMoney(i.total + i.discount)}</span></div></div>`).join('');
+  const pays = s.payments.map((p) => `<div class="r"><span>${esc(METHOD_LABELS[p.method])}${p.reference ? ` (${esc(p.reference)})` : ''}</span><span>${esc(sym(s, p.currency))} ${fmtMoney(p.tendered)}</span></div>`).join('');
+  const vat = Object.entries(s.vat).map(([rate, v]) => `<div class="r"><span>VAT ${esc(rate)}% included</span><span>${fmtMoney(v.tax)}</span></div>`).join('');
+  const body = `<div class="receipt">
+    <h1>${esc(st.business_name)}</h1>
+    <div class="c small">${esc(st.business_address)}<br>${st.business_phone ? 'Tel: ' + esc(st.business_phone) + '<br>' : ''}
+      ${st.business_tin ? 'TIN: ' + esc(st.business_tin) + '<br>' : ''}${st.business_vat ? 'VAT No: ' + esc(st.business_vat) : ''}</div>
+    <hr><div class="c b">SALES RECEIPT${s.status === 'voided' ? ' — VOIDED' : ''}</div>
+    <div class="r"><span>Receipt #</span><span>${esc(s.number)}</span></div>
+    <div class="r"><span>Date</span><span>${esc(s.created_at)}</span></div>
+    <div class="r"><span>Cashier</span><span>${esc(s.cashier)}</span></div>
+    ${s.customer_name ? `<div class="r"><span>Customer</span><span>${esc(s.customer_name)}</span></div>` : ''}
+    <hr>${rows}<hr>
+    <div class="r"><span>Subtotal</span><span>${fmtMoney(s.subtotal)}</span></div>
+    ${s.discount > 0 ? `<div class="r"><span>Discount</span><span>-${fmtMoney(s.discount)}</span></div>` : ''}
+    <div class="r big"><span>TOTAL (USD)</span><span>${fmtMoney(s.total)}</span></div>
+    ${equivalents(s).map((e) => `<div class="r"><span>Total (${esc(e.code)} @ ${n3(e.rate)})</span><span>${esc(e.symbol)} ${fmtMoney(e.amount)}</span></div>`).join('')}
+    <hr>${pays}
+    ${s.change_usd > 0 ? `<div class="r b"><span>Change (USD)</span><span>${fmtMoney(s.change_usd)}</span></div>` : ''}
+    <hr><div class="c small">Prices include VAT. [A] standard rated, [B] zero rated/exempt</div>${vat}
+    <p class="c i">${esc(st.receipt_footer)}</p>
+    <div class="c tiny">This is a sales receipt, not a fiscal tax invoice.</div></div>`;
+  return page({ title: `Receipt ${s.number}`, body, autoPrint, css: '@page{size:80mm auto;margin:0}' });
+}
+
+async function invoiceHtml(s, autoPrint) {
+  const st = s.settings;
+  const f = s.invoice;
+  const qr = await QRCode.toString(qrPayload(s), { type: 'svg', margin: 1, width: 110 });
+  const rows = s.items.map((i) => `<tr><td>${esc(i.name)}<div class="muted">SKU ${esc(i.sku)}</div></td><td class="r">${n3(i.qty)}</td>
+    <td class="r">${fmtMoney(i.price)}</td><td class="r">${n3(i.tax_rate)}%</td><td class="r">${fmtMoney(i.tax)}</td><td class="r">${fmtMoney(i.total)}</td></tr>`).join('');
+  const vat = Object.entries(s.vat).map(([rate, v]) => `<tr><td>Taxable value @ ${esc(rate)}%</td><td class="r">${fmtMoney(v.net)}</td></tr>
+    <tr><td>VAT @ ${esc(rate)}%</td><td class="r">${fmtMoney(v.tax)}</td></tr>`).join('');
+  const pays = s.payments.map((p) => `<div>${esc(METHOD_LABELS[p.method])}${p.reference ? ` — ref ${esc(p.reference)}` : ''}: ${esc(sym(s, p.currency))}${fmtMoney(p.tendered)}</div>`).join('');
+  const body = `<div class="invoice">
+    <div class="head"><div><h1>${esc(st.business_name)}</h1><div class="muted">${esc(st.business_address)}<br>${esc(st.business_phone)} ${esc(st.business_email)}<br>
+      TIN: ${esc(st.business_tin)}${st.business_vat ? `<br>VAT Reg No: ${esc(st.business_vat)}` : ''}</div></div>
+      <div class="meta"><h2>FISCAL TAX INVOICE</h2><table>
+        <tr><td>Invoice No</td><td>${esc(f.number)}</td></tr><tr><td>Date</td><td>${esc(f.created_at)}</td></tr>
+        <tr><td>Sale / Receipt</td><td>${esc(s.number)}</td></tr><tr><td>Fiscal Day</td><td>${esc(f.fiscal_day || '—')}</td></tr>
+        <tr><td>Device Serial</td><td>${esc(f.device_serial || '—')}</td></tr></table></div></div>
+    <div class="bill"><b>BILL TO</b><br>${esc(f.buyer_name || 'Walk-in customer')}<div class="muted">${esc(f.buyer_address || '')}
+      ${f.buyer_tin ? ` &nbsp;TIN: ${esc(f.buyer_tin)}` : ''}${f.buyer_vat ? ` &nbsp;VAT No: ${esc(f.buyer_vat)}` : ''}</div></div>
+    <table class="items"><thead><tr><th>Description</th><th class="r">Qty</th><th class="r">Unit price</th><th class="r">VAT %</th><th class="r">VAT</th><th class="r">Total (incl.)</th></tr></thead><tbody>${rows}</tbody></table>
+    <div class="foot"><div class="pay"><b>PAYMENT</b>${pays}${s.change_usd > 0 ? `<div>Change given: $${fmtMoney(s.change_usd)}</div>` : ''}</div>
+      <table class="tot"><tr><td>Subtotal (incl. VAT)</td><td class="r">${fmtMoney(s.subtotal)}</td></tr>
+      ${s.discount > 0 ? `<tr><td>Discount</td><td class="r">-${fmtMoney(s.discount)}</td></tr>` : ''}${vat}
+      <tr><td>Total VAT</td><td class="r">${fmtMoney(s.tax)}</td></tr>
+      <tr class="grand"><td>TOTAL DUE (USD)</td><td class="r">${fmtMoney(s.total)}</td></tr>
+      ${equivalents(s).map((e) => `<tr><td>${esc(e.code)} equivalent @ ${n3(e.rate)}</td><td class="r">${esc(e.symbol)} ${fmtMoney(e.amount)}</td></tr>`).join('')}</table></div>
+    <div class="verify"><div class="qr">${qr}</div><div><b>Verification code</b><div class="code">${esc(f.verification_code)}</div>
+      <div class="muted">Prices include VAT. Validate this invoice using the QR code or verification code.</div></div></div>
+    <p class="c i muted">${esc(st.receipt_footer)}</p></div>`;
+  return page({ title: `Invoice ${f.number}`, body, autoPrint, css: '@page{size:A4;margin:14mm}' });
+}
+
+module.exports = { receiptHtml, invoiceHtml, page };

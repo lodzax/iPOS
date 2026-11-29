@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Inventory POS
+Comment=Inventory management and point of sale
+Exec=AppRun
+Icon=inventory-pos
+Categories=Office;Finance;
+Terminal=false

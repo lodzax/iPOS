@@ -1,0 +1,86 @@
+#!/bin/sh
+# Inventory POS - AppImage launcher. Starts the bundled server in the background (if it is not already running) and opens the browser.
+#   ./InventoryPOS-x86_64.AppImage             start and open
+#   ./InventoryPOS-x86_64.AppImage --stop      stop the server
+#   ./InventoryPOS-x86_64.AppImage --foreground  run in this terminal (Ctrl+C to stop)
+#   ./InventoryPOS-x86_64.AppImage --background  start the server only, do not open the browser
+#   ./InventoryPOS-x86_64.AppImage --reset-admin-password   set a new password for the "admin" account
+HERE="$(dirname "$(readlink -f "$0")")"
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/InventoryPOS"
+mkdir -p "$DATA/data"
+CONFIG="$DATA/config.env"
+if [ ! -f "$CONFIG" ]; then
+  cat > "$CONFIG" <<CFG
+# Inventory POS settings. Stop and start Inventory POS after changing anything here.
+PORT=3000
+# 127.0.0.1 = reachable from this computer only. Use 0.0.0.0 to let other computers on your network connect
+# (you may also need to allow the port through your firewall).
+HOST=127.0.0.1
+CFG
+fi
+export INVENTORY_CONFIG="$CONFIG" DATA_DIR="$DATA/data" INITIAL_PASSWORD_FILE="$DATA/FIRST-RUN-LOGIN.txt"
+NODE="$HERE/usr/node/bin/node"
+PIDFILE="$DATA/server.pid"
+LOG="$DATA/server.log"
+PORT="$(sed -n 's/^[[:space:]]*PORT[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$CONFIG" | head -1)"; PORT="${PORT:-3000}"
+
+running() { [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null && tr "\\0" " " < "/proc/$(cat "$PIDFILE")/cmdline" 2>/dev/null | grep -q "usr/node/bin/node server.js"; }   # each launch mounts at a new path, so match the relative part
+say() { # show a message in a dialog if one is available, otherwise in the terminal
+  if [ -n "$DISPLAY$WAYLAND_DISPLAY" ]; then
+    if command -v zenity >/dev/null 2>&1; then zenity --info --no-markup --title="Inventory POS" --text="$1" 2>/dev/null && return; fi
+    if command -v kdialog >/dev/null 2>&1; then kdialog --title "Inventory POS" --msgbox "$1" 2>/dev/null && return; fi
+    if command -v notify-send >/dev/null 2>&1; then notify-send "Inventory POS" "$1" 2>/dev/null; fi
+  fi
+  printf '%s\n' "$1"
+}
+
+case "$1" in
+  --stop)
+    if running; then kill "$(cat "$PIDFILE")"; rm -f "$PIDFILE"; say "Inventory POS has been stopped."; else say "Inventory POS was not running."; fi
+    exit 0 ;;
+  --reset-admin-password)
+    printf 'New password for "admin" (at least 8 characters): '; read -r NEW_PASSWORD
+    [ -n "$NEW_PASSWORD" ] || { echo "No password entered."; exit 1; }
+    cd "$HERE/usr/app" && NEW_PASSWORD="$NEW_PASSWORD" exec "$NODE" src/reset-admin.js admin ;;
+  --foreground)
+    cd "$HERE/usr/app" && exec "$NODE" server.js ;;
+esac
+
+if ! running; then
+  [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 5242880 ] && rm -f "$LOG"
+  cd "$HERE/usr/app" || exit 1
+  # detach from the AppImage's mount so the server keeps running; the mount stays while it does
+  setsid "$NODE" server.js >> "$LOG" 2>&1 < /dev/null &
+  echo $! > "$PIDFILE"
+  i=0
+  while [ $i -lt 40 ]; do
+    sleep 0.5; i=$((i + 1))
+    if ! running; then break; fi
+    (command -v curl >/dev/null 2>&1 && curl -fsS -m 1 "http://127.0.0.1:$PORT/api/auth/me" >/dev/null 2>&1) && break
+    (command -v curl >/dev/null 2>&1) || { [ $i -ge 4 ] && break; }
+  done
+  if ! running; then
+    say "Inventory POS could not start. Details are in:
+$LOG
+
+A common cause is another program using port $PORT. You can change the port in:
+$CONFIG"
+    exit 1
+  fi
+fi
+
+[ "$1" = "--background" ] && exit 0
+URL="http://localhost:$PORT/"
+if command -v xdg-open >/dev/null 2>&1 && [ -n "$DISPLAY$WAYLAND_DISPLAY" ]; then xdg-open "$URL" >/dev/null 2>&1 &
+else echo "Open $URL in your browser."; fi
+if [ -f "$DATA/FIRST-RUN-LOGIN.txt" ]; then
+  say "Welcome to Inventory POS!
+
+Sign in with these details:
+
+$(cat "$DATA/FIRST-RUN-LOGIN.txt")
+You will be asked to choose your own password straight after signing in.
+(This file is deleted automatically once you do.)
+
+Stop the server later with:  $(basename "${APPIMAGE:-InventoryPOS.AppImage}") --stop"
+fi
