@@ -24,12 +24,13 @@ const symOf = (code) => (curOf(code) || {}).symbol || code;
 /** Payment methods: cash in every active currency, plus the USD mobile-money wallets. methodOf also describes switched-off currencies (history). */
 const MOBILE = { ecocash: 'EcoCash', onemoney: 'OneMoney', innbucks: 'InnBucks' };
 function methodOf(key) {
+  if (key === 'prepaid') return { label: 'Prepaid account', currency: 'USD', prepaid: true };
   if (MOBILE[key]) return { label: MOBILE[key], currency: 'USD', mobile: true };
   const m = /^cash_([a-z]{3})$/.exec(key);
   return m ? { label: `Cash (${m[1].toUpperCase()})`, currency: m[1].toUpperCase(), cash: true } : { label: key, currency: 'USD' };
 }
-const activeMethodKeys = () => [...curActive().map((c) => 'cash_' + c.code.toLowerCase()), ...Object.keys(MOBILE)];
-const allMethodKeys = () => [...session.currencies.map((c) => 'cash_' + c.code.toLowerCase()), ...Object.keys(MOBILE)];
+const activeMethodKeys = () => [...curActive().map((c) => 'cash_' + c.code.toLowerCase()), ...Object.keys(MOBILE), 'prepaid'];
+const allMethodKeys = () => [...session.currencies.map((c) => 'cash_' + c.code.toLowerCase()), ...Object.keys(MOBILE), 'prepaid'];
 /* Theme: the administrator picks three colours (brand, page background, sidebar); everything else is derived from them. */
 const THEME_DEFAULT = { brand: '#972828', bg: '#f6efdc', side: '#5a1717' };   // maroon & cream
 const THEME_PRESETS = [

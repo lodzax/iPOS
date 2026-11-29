@@ -5,6 +5,7 @@ const { currentSession } = require('./session');
 const { can } = require('./perms');
 
 const cur = require('./currency');
+const prepaid = require('./prepaid');
 
 /** Everything needed to print a receipt / invoice for a sale. */
 function loadSale(id) {
@@ -91,14 +92,15 @@ function createSale(body, user) {
         if (!/^\+?\d{9,13}$/.test(phone)) throw new HttpError(400, `Enter a valid mobile number for ${p.method}`);
         if (!reference) throw new HttpError(400, `Enter the transaction reference for ${p.method}`);
       }
-      return { method: p.method, currency: m.currency, tendered: round2(amount), rate: r, amount_usd: round2(amount / r), reference: reference || null, phone: phone || null, cash: m.cash };
+      if (m.prepaid && !can(user, 'prepaid.pay')) throw new HttpError(403, 'You are not allowed to accept prepaid balances');
+      return { method: p.method, currency: m.currency, tendered: round2(amount), rate: r, amount_usd: round2(amount / r), reference: reference || null, phone: phone || null, cash: m.cash, prepaid: !!m.prepaid };
     });
     const paid = round2(pays.reduce((a, p) => a + p.amount_usd, 0));
     if (paid < total - 0.005) throw new HttpError(400, `Payment is short by $${round2(total - paid).toFixed(2)}`);
     const change = round2(Math.max(paid - total, 0));
     const cashPaid = round2(pays.filter((p) => p.cash).reduce((a, p) => a + p.amount_usd, 0));
     if (change > 0.005 && cashPaid + 0.005 < change)
-      throw new HttpError(400, 'Mobile money payments cannot exceed the amount due (no change can be given)');
+      throw new HttpError(400, 'Mobile money and prepaid payments cannot exceed the amount due (no change can be given)');
 
     let customerId = null;
     if (body.customer_id) {
@@ -106,6 +108,9 @@ function createSale(body, user) {
       if (!c) throw new HttpError(400, 'Customer not found');
       customerId = c.id;
     }
+
+    const prepaidUsd = round2(pays.filter((p) => p.prepaid).reduce((a, p) => a + p.amount_usd, 0));
+    if (prepaidUsd > 0 && !customerId) throw new HttpError(400, 'Choose the customer whose prepaid account is being used');
 
     const number = nextNumber('sale', 'S-');
     const saleId = db.prepare(
@@ -119,6 +124,7 @@ function createSale(body, user) {
     }
     const insPay = db.prepare('INSERT INTO payments(sale_id,method,currency,tendered,rate,amount_usd,reference,phone) VALUES (?,?,?,?,?,?,?,?)');
     for (const p of pays) insPay.run(saleId, p.method, p.currency, p.tendered, p.rate, p.amount_usd, p.reference, p.phone);
+    if (prepaidUsd > 0) prepaid.spend(customerId, prepaidUsd, saleId, session.id, user.id);
     return { id: Number(saleId), number, total, change_usd: change };
   })();
 }
@@ -136,6 +142,7 @@ function voidSale(id, reason, user) {
     db.prepare("UPDATE sales SET status='voided', void_reason=?, voided_by=?, voided_at=datetime('now','localtime') WHERE id=?").run(String(reason).trim().slice(0, 300), user.id, id);
     for (const i of db.prepare('SELECT * FROM sale_items WHERE sale_id = ?').all(id))
       moveStock({ productId: i.product_id, type: 'void', qty: i.qty, reference: s.number, note: 'Sale voided', userId: user.id });
+    prepaid.refundSale(s, user.id);
   })();
 }
 

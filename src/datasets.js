@@ -126,13 +126,16 @@ const datasets = {
   customers: {
     title: 'Customer List', perm: 'customers.view', orderBy: 'name',
     sql: `SELECT c.id, c.name, c.email, c.phone, c.address, c.tin, c.vat_number, c.active, c.created_at,
-                 COUNT(s.id) AS orders, COALESCE(SUM(s.total), 0) AS spent
+                 COUNT(s.id) AS orders, COALESCE(SUM(s.total), 0) AS spent,
+                 EXISTS (SELECT 1 FROM prepaid_accounts pa WHERE pa.customer_id = c.id AND pa.active = 1) AS has_prepaid,
+                 (SELECT ROUND(SUM(t.amount_usd), 2) FROM prepaid_txns t WHERE t.customer_id = c.id
+                    AND EXISTS (SELECT 1 FROM prepaid_accounts pa WHERE pa.customer_id = c.id AND pa.active = 1)) AS prepaid_balance
           FROM customers c LEFT JOIN sales s ON s.customer_id = c.id AND s.status = 'completed' GROUP BY c.id`,
     search: ['name', 'email', 'phone', 'tin', 'vat_number', 'address'],
-    filters: { active: (v) => ['active = ?', v] },
+    filters: { active: (v) => ['active = ?', v], prepaid: (v) => ['has_prepaid = ?', v] },
     columns: [
       { key: 'name', label: 'Name', w: 2 }, { key: 'phone', label: 'Phone', w: 1.3 }, { key: 'email', label: 'Email', w: 2 },
-      { key: 'tin', label: 'TIN', w: 1.1 }, { key: 'orders', label: 'Orders', type: 'int', w: 0.8 },
+      { key: 'tin', label: 'TIN', w: 1.1 }, { key: 'orders', label: 'Orders', type: 'int', w: 0.8 }, { key: 'prepaid_balance', label: 'Prepaid bal.', type: 'money', w: 1, sum: true },
       { key: 'spent', label: 'Total spent', type: 'money', w: 1.1, sum: true }, { key: 'active', label: 'Status', type: 'active', w: 0.8 },
     ],
   },
@@ -228,6 +231,36 @@ const datasets = {
       { key: 'tendered', label: 'Tendered', type: 'money', w: 1 }, { key: 'rate', label: 'Rate', type: 'num', w: 0.7 },
       { key: 'amount_usd', label: 'USD value', type: 'money', w: 1, sum: true },
       { key: 'reference', label: 'Reference', w: 1.3 }, { key: 'phone', label: 'Phone', w: 1.2 },
+    ],
+  },
+  prepaid_accounts: {
+    title: 'Prepaid Accounts', perm: 'prepaid.view', orderBy: 'customer',
+    sql: `SELECT c.id, c.name AS customer, c.phone, pa.created_at AS opened_at, pa.active,
+                 COALESCE((SELECT SUM(amount_usd) FROM prepaid_txns t WHERE t.customer_id = c.id AND t.type = 'topup'), 0) AS topped_up,
+                 COALESCE(-(SELECT SUM(amount_usd) FROM prepaid_txns t WHERE t.customer_id = c.id AND t.type IN ('payment','refund')), 0) AS spent,
+                 COALESCE((SELECT SUM(amount_usd) FROM prepaid_txns t WHERE t.customer_id = c.id), 0) AS balance,
+                 (SELECT MAX(created_at) FROM prepaid_txns t WHERE t.customer_id = c.id) AS last_activity
+          FROM prepaid_accounts pa JOIN customers c ON c.id = pa.customer_id`,
+    search: ['customer', 'phone'],
+    filters: { active: (v) => ['active = ?', v], has_balance: (v) => (v === '1' ? ['balance > ?', 0.004] : ['balance <= ?', 0.004]) },
+    columns: [
+      { key: 'customer', label: 'Customer', w: 2 }, { key: 'phone', label: 'Phone', w: 1.3 }, { key: 'opened_at', label: 'Opened', type: 'datetime', w: 1.4 },
+      { key: 'topped_up', label: 'Topped up', type: 'money', w: 1, sum: true }, { key: 'spent', label: 'Spent (net)', type: 'money', w: 1, sum: true },
+      { key: 'balance', label: 'Balance', type: 'money', w: 1, sum: true }, { key: 'last_activity', label: 'Last activity', type: 'datetime', w: 1.4 },
+    ],
+  },
+  prepaid_transactions: {
+    title: 'Prepaid Transactions', perm: 'prepaid.view', orderBy: 'id', orderDir: 'DESC',
+    sql: `SELECT t.id, t.created_at, t.customer_id, c.name AS customer, t.type, t.amount_usd, t.method, t.currency, t.tendered, t.reference,
+                 s.number AS sale, u.full_name AS cashier, t.note
+          FROM prepaid_txns t JOIN customers c ON c.id = t.customer_id LEFT JOIN sales s ON s.id = t.sale_id LEFT JOIN users u ON u.id = t.user_id`,
+    search: ['customer', 'reference', 'sale', 'cashier', 'note'],
+    filters: { customer_id: (v) => ['customer_id = ?', v], type: (v) => ['type = ?', v], ...dateFilters('created_at') },
+    columns: [
+      { key: 'created_at', label: 'Date', type: 'datetime', w: 1.5 }, { key: 'customer', label: 'Customer', w: 1.6 }, { key: 'type', label: 'Type', type: 'status', w: 0.9 },
+      { key: 'amount_usd', label: 'Amount (USD)', type: 'money', w: 1.1, sum: true }, { key: 'method', label: 'Paid by', type: 'method', w: 1.1 },
+      { key: 'tendered', label: 'Tendered', type: 'money', w: 0.9 }, { key: 'currency', label: 'Cur', w: 0.5 },
+      { key: 'reference', label: 'Reference', w: 1.2 }, { key: 'sale', label: 'Sale', w: 0.9 }, { key: 'cashier', label: 'By', w: 1.1 }, { key: 'note', label: 'Note', w: 1.5 },
     ],
   },
   purchases: {

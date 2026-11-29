@@ -325,4 +325,4 @@ function purchaseOrderPdf(res, po, settings) {
   sendPdf(res, `${po.number}.pdf`, doc);
 }
 
-module.exports = { sendPdf, RW, tableReport, receiptPdf, invoicePdf, purchaseOrderPdf, qrPayload, METHOD_LABELS, equivalents, sym };
+module.exports = { sendPdf, RW, tableReport, receiptPdf, invoicePdf, purchaseOrderPdf, qrPayload, METHOD_LABELS, equivalents, sym, fmtCell };

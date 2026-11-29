@@ -252,8 +252,12 @@ async function posScreen(view, sess) {
       const due = total();
       const maxPct = Number(session.settings.max_cashier_discount_pct) || 0;
       if (!has('pos.discount_unlimited') && subtotal() > 0 && (discount() / subtotal()) * 100 > maxPct + 1e-9) return toast(`Your maximum discount is ${maxPct}%`, 'error');
+      // prepaid account of the chosen customer (if any): the balance can be spent as a payment
+      const pp = S.customer && has('prepaid.pay') ? await api.get('/prepaid/' + S.customer.id).catch(() => null) : null;
+      const ppOn = !!(pp && pp.account);
       const pays = [];
       let method = 'cash_usd';
+      const ppLeft = () => round2(Math.max((ppOn ? pp.balance : 0) - pays.filter((p) => p.method === 'prepaid').reduce((a, p) => a + p.usd, 0), 0));
       const paidUsd = () => round2(pays.reduce((a, p) => a + p.usd, 0));
       const remaining = () => round2(Math.max(due - paidUsd(), 0));
       const changeUsd = () => round2(Math.max(paidUsd() - due, 0));
@@ -262,7 +266,7 @@ async function posScreen(view, sess) {
       const body = document.createElement('div');
       body.innerHTML = `
         <div class="pay-summary"><div class="row"><span>Amount due</span><span class="big">${fmt.money(due)}</span></div>${curActive().filter((c) => c.code !== 'USD').map((c) => `<div class="row muted"><span>${esc(c.code)} equivalent @ ${fmt.num(c.rate)}</span><b>${fmt.cur(due * c.rate, c.code)}</b></div>`).join('')}</div>
-        <div class="pay-methods" id="pm">${activeMethodKeys().map((k) => `<button type="button" data-m="${k}" class="${k === method ? 'on' : ''}">${esc(methodOf(k).label)}</button>`).join('')}</div>
+        <div class="pay-methods" id="pm">${activeMethodKeys().filter((k) => k !== 'prepaid' || ppOn).map((k) => `<button type="button" data-m="${k}" class="${k === method ? 'on' : ''}">${esc(methodOf(k).label)}</button>`).join('')}</div>
         <form id="pf"><div class="form-grid">
           <label><span id="amtLbl">Amount tendered (USD)</span><input id="amt" type="number" step="0.01" min="0.01" inputmode="decimal" autocomplete="off"></label>
           <div id="mobFields" class="hidden" style="display:contents">
@@ -281,11 +285,11 @@ async function posScreen(view, sess) {
       const setMethod = (k) => {
         method = k; const mm = methodOf(k);
         $$('#pm button', body).forEach((b) => b.classList.toggle('on', b.dataset.m === k));
-        $b('#amtLbl').textContent = `Amount tendered (${mm.currency})`;
+        $b('#amtLbl').textContent = mm.prepaid ? 'Amount to take from prepaid balance (USD)' : `Amount tendered (${mm.currency})`;
         $b('#mobFields').classList.toggle('hidden', !mm.mobile); $b('#mobFields').style.display = mm.mobile ? 'contents' : 'none';
         const rem = remaining();
         const foreign = mm.currency !== 'USD';
-        const exact = foreign ? Math.ceil(rem * rateOf(mm.currency) * 100 - 1e-6) / 100 : rem;
+        const exact = foreign ? Math.ceil(rem * rateOf(mm.currency) * 100 - 1e-6) / 100 : mm.prepaid ? Math.min(rem, ppLeft()) : rem;
         const denoms = foreign ? [10, 20, 50, 100, 200] : mm.cash ? [1, 5, 10, 20, 50, 100] : [];
         $b('#quick').innerHTML = rem > 0 ? `<button type="button" class="btn small primary" data-fill="${exact}">Exact ${fmt.cur(exact, mm.currency)}</button> ` +
           denoms.map((d) => `<button type="button" class="btn small" data-fill="${d}">${esc(symOf(mm.currency))}${d}</button>`).join(' ') : '';
@@ -299,7 +303,7 @@ async function posScreen(view, sess) {
         $b('#plist').innerHTML = pays.map((p, i) => `<div class="list-row"><span>${esc(methodOf(p.method).label)}${p.reference ? ` <span class="muted small">${esc(p.reference)}</span>` : ''}</span>
           <span><b>${fmt.cur(p.amount, p.currency)}</b>${p.currency !== 'USD' ? ` <span class="muted small">(${fmt.money(p.usd)})</span>` : ''} <button class="btn small ghost danger" data-rm="${i}">✕</button></span></div>`).join('');
         const rem = remaining(), ch = changeUsd();
-        $b('#psum').innerHTML = `<div class="row"><span>Paid</span><b>${fmt.money(paidUsd())}</b></div>
+        $b('#psum').innerHTML = `${ppOn ? `<div class="row muted"><span>${esc(S.customer.name)} — prepaid balance left</span><b>${fmt.money(ppLeft())}</b></div>` : ''}<div class="row"><span>Paid</span><b>${fmt.money(paidUsd())}</b></div>
           <div class="row ${rem > 0 ? '' : 'muted'}"><span>Remaining</span><b class="${rem > 0 ? 'big' : ''}">${fmt.money(rem)} <span class="muted small">${curActive().filter((c) => c.code !== 'USD').map((c) => `/ ${fmt.cur(rem * c.rate, c.code)}`).join(' ')}</span></b></div>
           ${ch > 0 ? `<div class="row"><span>Change due (USD)</span><b class="big" style="color:var(--ok)">${fmt.money(ch)}</b></div>` : ''}`;
         doneBtn.disabled = !(rem <= 0.005 && pays.length);
@@ -314,6 +318,10 @@ async function posScreen(view, sess) {
         if (!(amount > 0)) return err('Enter the amount tendered');
         const usd = round2(amount / rateOf(mm.currency));
         const p = { method, currency: mm.currency, amount, usd };
+        if (mm.prepaid) {
+          if (usd > ppLeft() + 0.005) return err(`Only ${fmt.money(ppLeft())} is left on the prepaid balance`);
+          if (usd > remaining() + 0.005) return err('A prepaid payment cannot exceed the amount due — no change can be given');
+        }
         if (mm.mobile) {
           p.phone = $b('#phone').value.trim(); p.reference = $b('#ref').value.trim();
           if (!/^\+?\d{9,13}$/.test(p.phone.replace(/[\s()-]/g, ''))) return err('Enter a valid mobile number');

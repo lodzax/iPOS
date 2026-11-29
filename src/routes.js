@@ -6,6 +6,8 @@ const perms = require('./perms');
 const { datasets, runDataset } = require('./datasets');
 const { loadSale, createSale, voidSale, issueInvoice } = require('./sales');
 const pdf = require('./pdf');
+const xlsx = require('./xlsx');
+const prepaid = require('./prepaid');
 const render = require('./render');
 const sessions = require('./session');
 const zreport = require('./zreport');
@@ -145,6 +147,22 @@ api.get('/data/:name/pdf', (req, res) => {
     filterText: bits.join(', '), columns: out.columns, rows: out.rows, totals: out.totals, total: out.total,
     settings: getSettings(), user: req.user,
   });
+});
+
+api.get('/data/:name/xlsx', (req, res) => {
+  const out = runDataset(req.params.name, req.query, req.user, { all: true });
+  const bits = [];
+  if (out.search) bits.push(`search "${out.search}"`);
+  for (const [k, v] of Object.entries(out.filters)) bits.push(`${k.replace(/_/g, ' ')}: ${lookupLabel(k, v)}`);
+  const st = getSettings();
+  const buf = xlsx.workbook({
+    title: out.title,
+    lines: [st.business_name, `Generated ${new Date().toLocaleString('en-GB')} by ${req.user.full_name}`, `Filters: ${bits.join(', ') || 'None'}   •   ${out.total} record${out.total === 1 ? '' : 's'}`],
+    columns: out.columns, rows: out.rows, totals: out.totals,
+  });
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="${req.params.name}-${new Date().toISOString().slice(0, 10)}.xlsx"`);
+  res.send(buf);
 });
 
 function lookupLabel(key, v) {
@@ -331,6 +349,13 @@ api.post('/receipts/:id/post', P('purchases.receive'), (req, res) => {
   res.json(receiving.receiveGoods(b, req.user, id(req)));
 });
 api.delete('/receipts/:id', P('purchases.receive'), (req, res) => { receiving.deleteDraft(id(req)); res.json({ deleted: true }); });
+
+/* ---------- prepaid customer accounts ---------- */
+api.get('/prepaid/:customerId', P('prepaid.view'), (req, res) => res.json(prepaid.summary(Number(req.params.customerId))));
+api.post('/prepaid/:customerId/open', P('prepaid.topup'), (req, res) => res.status(201).json(prepaid.open(Number(req.params.customerId), req.user)));
+api.post('/prepaid/:customerId/topup', P('prepaid.topup'), (req, res) => res.status(201).json(prepaid.topup(Number(req.params.customerId), req.body || {}, req.user)));
+api.post('/prepaid/:customerId/adjust', P('prepaid.adjust'), (req, res) => res.status(201).json(prepaid.adjust(Number(req.params.customerId), req.body || {}, req.user)));
+api.get('/prepaid/topups/:id/receipt.html', P('prepaid.view'), (req, res) => html(res, prepaid.receiptHtml(Number(req.params.id), req.query.print === '1')));
 
 /* ---------- currencies (rates are set by the administrator; USD is the base) ---------- */
 const currency = require('./currency');

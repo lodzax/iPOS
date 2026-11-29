@@ -50,6 +50,12 @@ function lines(r) {
     if (p.currency !== 'USD') row('   USD value', fmtMoney(p.usd));
   });
   row('Change given (USD)', fmtMoney(r.change_usd));
+  if (r.topups && r.topups.length) {
+    hr();
+    h('PREPAID TOP-UPS (not sales)');
+    r.topups.forEach((p) => row(`${METHOD_LABELS[p.method]} x${p.count}`, `${sy(p.currency)} ${fmtMoney(p.tendered)}`));
+    row('Total credited (USD)', fmtMoney(r.topup_usd), true);
+  }
   hr();
   h('CASH DRAWER');
   const k = r.cash;

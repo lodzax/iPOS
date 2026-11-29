@@ -20,6 +20,7 @@ const symbolOf = (code) => (get(code) || {}).symbol || code;
 const cashMethod = (code) => 'cash_' + code.toLowerCase();
 function methodInfo(method) {
   if (['ecocash', 'onemoney', 'innbucks'].includes(method)) return { currency: 'USD', cash: false, mobile: true };
+  if (method === 'prepaid') return { currency: 'USD', cash: false, prepaid: true };
   const m = /^cash_([a-z]{3})$/.exec(method);
   if (!m) return null;
   const c = get(m[1]);
@@ -28,7 +29,7 @@ function methodInfo(method) {
 function methodLabel(method) {
   const m = /^cash_([a-z]{3})$/.exec(method);
   if (m) return `Cash (${m[1].toUpperCase()})`;
-  return { ecocash: 'EcoCash', onemoney: 'OneMoney', innbucks: 'InnBucks' }[method] || method;
+  return { ecocash: 'EcoCash', onemoney: 'OneMoney', innbucks: 'InnBucks', prepaid: 'Prepaid account' }[method] || method;
 }
 
 /** The per-sale rate snapshot (older sales only recorded the ZAR rate). */

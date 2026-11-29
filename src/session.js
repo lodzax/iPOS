@@ -66,14 +66,17 @@ function computeReport(id, kind) {
   const payments = db.prepare(`SELECT p.method, p.currency, COUNT(*) AS count, ROUND(SUM(p.tendered),2) AS tendered, ROUND(SUM(p.amount_usd),2) AS usd
                                FROM payments p JOIN sales x ON x.id = p.sale_id WHERE x.session_id = ? AND x.status = 'completed' GROUP BY p.method ORDER BY p.method`).all(id);
   const tend = (m) => (payments.find((p) => p.method === m) || {}).tendered || 0;
+  const topups = db.prepare(`SELECT method, currency, COUNT(*) AS count, ROUND(SUM(tendered),2) AS tendered, ROUND(SUM(amount_usd),2) AS usd
+                             FROM prepaid_txns WHERE session_id = ? AND type = 'topup' GROUP BY method ORDER BY method`).all(id);
+  const topCash = (m) => (topups.find((p) => p.method === m) || {}).tendered || 0;   // cash taken for prepaid top-ups is in the drawer too
   // cash drawer, per currency: float + cash taken − change handed out (change is always given in USD)
   const fl = floatOf(s), cn = countedOf(s);
-  const codes = [...new Set([...cur.list(true).map((c) => c.code), ...Object.keys(fl), ...payments.filter((p) => /^cash_/.test(p.method)).map((p) => p.currency)])];
+  const codes = [...new Set([...cur.list(true).map((c) => c.code), ...Object.keys(fl), ...payments.filter((p) => /^cash_/.test(p.method)).map((p) => p.currency), ...topups.filter((p) => /^cash_/.test(p.method)).map((p) => p.currency)])];
   const rates = Object.fromEntries(cur.list().map((c) => [c.code, c.rate]));
   const by = codes.map((code) => {
     const c = cur.get(code) || {};
     const float = fl[code] || 0;
-    const expected = round2(float + tend('cash_' + code.toLowerCase()) - (code === 'USD' ? t.change_usd : 0));
+    const expected = round2(float + tend('cash_' + code.toLowerCase()) + topCash('cash_' + code.toLowerCase()) - (code === 'USD' ? t.change_usd : 0));
     const counted = cn ? (cn[code] === undefined ? null : cn[code]) : null;
     return { code, symbol: c.symbol || code, float, expected, counted, variance: counted === null ? null : round2(counted - expected) };
   });
@@ -85,7 +88,7 @@ function computeReport(id, kind) {
     float_usd: fl.USD || 0, float_zar: fl.ZAR || 0, notes: s.notes,
     sales: t.n, voided: v.n, voided_total: round2(v.total), items: items, first_sale: t.first_sale, last_sale: t.last_sale,
     subtotal: round2(t.subtotal), discount: round2(t.discount), total: round2(t.total), tax: round2(t.tax), net: round2(t.total - t.tax), change_usd: round2(t.change_usd),
-    vat, payments,
+    vat, payments, topups, topup_usd: round2(topups.reduce((a, p) => a + p.usd, 0)),
     cash: {
       by_currency: by,
       // kept for the Z-report list and older consumers
@@ -114,7 +117,8 @@ function closeSession(id, data, user, opts = {}) {
     if (reason === 'manual') {
       const raw = cashFrom('counted', 'counted', data);
       const need = new Set([...cur.list(true).map((c) => c.code), ...Object.keys(floatOf(s)).filter((k) => floatOf(s)[k] > 0),
-        ...db.prepare("SELECT DISTINCT p.currency FROM payments p JOIN sales x ON x.id = p.sale_id WHERE x.session_id = ? AND p.method LIKE 'cash\\_%' ESCAPE '\\'").all(id).map((r) => r.currency)]);
+        ...db.prepare("SELECT DISTINCT p.currency FROM payments p JOIN sales x ON x.id = p.sale_id WHERE x.session_id = ? AND p.method LIKE 'cash\\_%' ESCAPE '\\'").all(id).map((r) => r.currency),
+        ...db.prepare("SELECT DISTINCT currency FROM prepaid_txns WHERE session_id = ? AND type = 'topup' AND method LIKE 'cash\\_%' ESCAPE '\\'").all(id).map((r) => r.currency)]);
       counted = {};
       for (const code of need) {
         const v = raw[code];

@@ -19,7 +19,7 @@ Optional demo data (products, customers, suppliers, two weeks of sales and demo 
 
 ```bash
 npm run seed         # only on an empty database; change the passwords afterwards
-npm test             # 73 end-to-end API checks on a throw-away database
+npm test             # 78 end-to-end API checks on a throw-away database
 ```
 
 | Variable | Default | Purpose |
@@ -68,3 +68,8 @@ Run behind an HTTPS reverse proxy in production (session cookies become `Secure`
 
 - Roles: **Administrator**, **Manager**, **Cashier** and **Stock Controller** (products, stock adjustments and movements, purchase orders, goods receiving, suppliers and reports — no POS, sales, customers or settings). Every role's permissions are editable on the Roles & Permissions page, and individual users can be given extra or fewer permissions.
 - Theme: Settings → Appearance sets three colours (main, background, sidebar) for everyone, with ready-made presets. The default is maroon (`#972828`) and cream.
+
+## Prepaid accounts and Excel export
+
+- **Prepaid accounts** (Customers page): open an account for a customer, take top-ups in cash (any active currency) or mobile money, and view the statement. At the POS, choose the customer and pay with **Prepaid account** (in full or as part of a split payment). The balance can never go below zero, prepaid payments cannot exceed the amount due (no change from prepaid), and voiding a sale returns the money to the balance. Top-ups are taken inside a POS session so the cash appears in the Z report's cash drawer and a "Prepaid top-ups" section; they are not counted as sales. Managers can make manual balance corrections (a ledger entry only, no drawer cash). Permissions: `prepaid.view`, `prepaid.topup`, `prepaid.pay`, `prepaid.adjust`. Reports: *Prepaid Accounts* and *Prepaid Transactions*.
+- **Excel export**: every report on the Reports page can be downloaded as `.xlsx` (title block, styled header, numeric cells, totals row, filters applied), alongside PDF. The writer is built in; no extra dependency.

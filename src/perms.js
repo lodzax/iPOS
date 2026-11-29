@@ -37,6 +37,12 @@ const GROUPS = [
     ['suppliers.view', 'View suppliers', 1, 0, 1],
     ['suppliers.manage', 'Create, edit and delete suppliers', 1, 0, 1],
   ]],
+  ['Prepaid accounts', [
+    ['prepaid.view', 'View customers\' prepaid balances and statements', 1, 1, 0],
+    ['prepaid.topup', 'Open prepaid accounts and take top-ups', 1, 1, 0],
+    ['prepaid.pay', 'Accept a prepaid balance as payment at the POS', 1, 1, 0],
+    ['prepaid.adjust', 'Make manual corrections to a prepaid balance', 1, 0, 0],
+  ]],
   ['Dashboard & reports', [
     ['dashboard.financials', 'See profit and stock value on the dashboard', 1, 0, 0],
     ['reports.view', 'Open the Reports page and financial/stock reports', 1, 0, 1],
@@ -52,6 +58,7 @@ const CATALOGUE = GROUPS.flatMap(([group, items]) => items.map(([key, label, m, 
 const KEYS = new Set(CATALOGUE.map((p) => p.key));
 const ASSIGNABLE = new Set(CATALOGUE.filter((p) => !p.locked).map((p) => p.key));
 const ROLES = ['manager', 'cashier', 'stock_controller']; // editable roles; admin is implicit
+const LATE_PERMS = ['prepaid.view', 'prepaid.topup', 'prepaid.pay', 'prepaid.adjust'];
 const ROLE_LABELS = { admin: 'Administrator', manager: 'Manager', cashier: 'Cashier', stock_controller: 'Stock Controller' };
 
 function defaultsFor(role) { return CATALOGUE.filter((p) => !p.locked && p[role]).map((p) => p.key); }
@@ -67,6 +74,12 @@ function seed() {
       if (seeded) { mark.run('roleseed_' + r); continue; }
       defaultsFor(r).forEach((p) => ins.run(r, p));
       mark.run('roleseed_' + r);
+    }
+    // permissions added after a role was first seeded are granted to that role's defaults once, never again
+    for (const key of LATE_PERMS) {
+      if (db.prepare('SELECT 1 FROM settings WHERE key = ?').get('permseed_' + key)) continue;
+      for (const r of ROLES) if (defaultsFor(r).includes(key)) ins.run(r, key);
+      mark.run('permseed_' + key);
     }
   })();
 }

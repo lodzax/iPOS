@@ -181,6 +181,44 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   await fail('DELETE', '/api/currencies/BWP', null, 409); await ok('DELETE', '/api/currencies/ZMW'); step('switched-off / unknown currencies refused; used currencies cannot be deleted');
   await ok('PUT', '/api/currencies/BWP', { rate: 13.5 });
 
+  // prepaid accounts
+  const pc = await ok('POST', '/api/customers', { name: 'Prepaid Pat', phone: '0772000111' });
+  await fail('POST', '/api/sales', { customer_id: pc.id, items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'prepaid', amount: 10 }] }, 400);
+  await fail('POST', `/api/prepaid/${pc.id}/topup`, { method: 'cash_usd', amount: 20 }, 400);
+  const acct = await ok('POST', `/api/prepaid/${pc.id}/open`, {}); assert.strictEqual(acct.account, true); assert.strictEqual(acct.balance, 0);
+  await fail('POST', `/api/prepaid/${pc.id}/open`, {}, 409);
+  await fail('POST', `/api/prepaid/${pc.id}/topup`, { method: 'cash_usd', amount: -5 }, 400); await fail('POST', `/api/prepaid/${pc.id}/topup`, { method: 'ecocash', amount: 5, phone: '0771', reference: '' }, 400);
+  await fail('POST', `/api/prepaid/${pc.id}/topup`, { method: 'prepaid', amount: 5 }, 400);
+  const tu1 = await ok('POST', `/api/prepaid/${pc.id}/topup`, { method: 'cash_usd', amount: 20 }); assert.strictEqual(tu1.balance, 20);
+  const tu2 = await ok('POST', `/api/prepaid/${pc.id}/topup`, { method: 'cash_bwp', amount: 135 }); assert.strictEqual(tu2.credited_usd, 10); assert.strictEqual(tu2.balance, 30);   // BWP rate is 13.5 here
+  assert.match((await call('GET', `/api/prepaid/topups/${tu2.id}/receipt.html`)).data, /PREPAID TOP-UP[\s\S]*Cash \(BWP\)[\s\S]*30\.00/);
+  step('prepaid account opened and topped up in USD and BWP; top-up receipt');
+  await fail('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'prepaid', amount: 10 }] }, 400);   // no customer chosen
+  await fail('POST', '/api/sales', { customer_id: pc.id, items: [{ product_id: p1.id, qty: 5 }], payments: [{ method: 'prepaid', amount: 80 }] }, 400);   // more than the balance / due
+  const ps = await ok('POST', '/api/sales', { customer_id: pc.id, items: [{ product_id: p1.id, qty: 1 }, { product_id: p2.id, qty: 1 }], payments: [{ method: 'prepaid', amount: 5 }, { method: 'cash_usd', amount: 10 }] });
+  assert.strictEqual(ps.total, 13.5); assert.strictEqual((await ok('GET', `/api/prepaid/${pc.id}`)).balance, 25); assert.strictEqual(ps.change_usd, 1.5);
+  const ps2 = await ok('POST', '/api/sales', { customer_id: pc.id, items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'prepaid', amount: 10 }] });
+  assert.strictEqual((await ok('GET', `/api/prepaid/${pc.id}`)).balance, 15); assert.strictEqual(ps2.change_usd, 0);
+  await fail('POST', '/api/sales', { customer_id: pc.id, items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'prepaid', amount: 12 }] }, 400);   // overpaying: no change from prepaid
+  step('prepaid used as full or part payment; never exceeds the amount due or the balance');
+  await ok('POST', `/api/sales/${ps2.id}/void`, { reason: 'test' }); assert.strictEqual((await ok('GET', `/api/prepaid/${pc.id}`)).balance, 25); step('voiding a sale returns its prepaid payment');
+  const stm = await ok('GET', `/api/data/prepaid_transactions?customer_id=${pc.id}&limit=50`); assert.deepStrictEqual(stm.rows.map((r) => r.type).sort(), ['payment', 'payment', 'refund', 'topup', 'topup']);
+  const pa = (await ok('GET', '/api/data/prepaid_accounts')).rows.find((r) => r.id === pc.id); assert.strictEqual(pa.balance, 25); assert.strictEqual(pa.topped_up, 30);
+  assert.strictEqual((await ok('GET', `/api/data/customers?q=Prepaid%20Pat`)).rows[0].prepaid_balance, 25);
+  await fail('POST', `/api/prepaid/${pc.id}/adjust`, { amount: -100, note: 'x' }, 400); await fail('POST', `/api/prepaid/${pc.id}/adjust`, { amount: -5 }, 400);
+  assert.strictEqual((await ok('POST', `/api/prepaid/${pc.id}/adjust`, { amount: -5, note: 'refunded in cash' })).balance, 20); step('statement, accounts report, manual adjustment (never below zero)');
+  const del = await ok('DELETE', `/api/customers/${pc.id}`); assert.ok(del.deactivated, 'a customer with a prepaid account is deactivated, not deleted');
+  await ok('PUT', `/api/customers/${pc.id}`, { name: 'Prepaid Pat', phone: '0772000111', active: 1 });
+
+  // xlsx export
+  for (const r of ['products', 'sales', 'prepaid_accounts', 'prepaid_transactions', 'stock_valuation']) {
+    const x = await call('GET', `/api/data/${r}/xlsx?limit=5`, null, { raw: true }); assert.strictEqual(x.status, 200, r);
+    assert.match(x.headers.get('content-type'), /spreadsheetml\.sheet/); assert.match(x.headers.get('content-disposition'), new RegExp(`${r}-\\d{4}-\\d{2}-\\d{2}\\.xlsx`));
+    const b = Buffer.from(await x.arrayBuffer()); assert.strictEqual(b.subarray(0, 2).toString(), 'PK');
+    const names = b.toString('latin1'); assert.ok(names.includes('xl/worksheets/sheet1.xml') && names.includes('[Content_Types].xml'), r);
+  }
+  await fail('GET', '/api/data/nope/xlsx', null, 404); step('xlsx export for table reports');
+
   // close session -> Z report
   const live = await ok('GET', '/api/session/current');
   assert.ok(live.live.sales >= 3 && live.remaining_sec > 86000 - 120); // 24h window
@@ -277,7 +315,7 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   const sale3 = (await ok('GET', '/api/data/sales')).rows; assert.ok(sale3.length >= 0);
   await fail('POST', '/api/sales/1/void', { reason: 'x' }, 400); // allowed through the permission gate, rejected by business rules
   step('per-user grant lets a cashier reach a manager action');
-  await fail('PUT', '/api/currencies/BWP', { rate: 20 }, 403); await fail('POST', '/api/currencies', { code: 'ZMW', name: 'K', rate: 1 }, 403); step('only the administrator can change exchange rates');
+  await fail('POST', `/api/prepaid/1/adjust`, { amount: 1, note: 'x' }, 403); await fail('GET', '/api/data/prepaid_accounts', null, 200); await fail('PUT', '/api/currencies/BWP', { rate: 20 }, 403); await fail('POST', '/api/currencies', { code: 'ZMW', name: 'K', rate: 1 }, 403); step('only the administrator can change exchange rates');
   await login('admin', 'Admin#12345');
   await ok('POST', '/api/users', { username: 'mgr1', full_name: 'Mgr One', role: 'manager', password: 'Manager#123' });
   await ok('PUT', '/api/permissions/roles/manager', { permissions: cat2.roles.manager.filter((p) => p !== 'sales.void' && p !== 'products.manage') });

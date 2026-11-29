@@ -407,7 +407,7 @@ function crudPage({ key, title, icon, group, perm, writePerm, delPerm = writePer
             if (res) { toast(res.deactivated ? 'Record is in use; it was deactivated' : 'Deleted', 'ok'); lookup('categories', true); lookup('suppliers', true); t.reload(); }
             return;
           }
-          if (PAGE_ACTIONS[key]) PAGE_ACTIONS[key](act, r);
+          if (PAGE_ACTIONS[key]) PAGE_ACTIONS[key](act, r, t);
         },
       });
       const add = $('#add', el);
@@ -429,16 +429,90 @@ const contactFields = [
 
 crudPage({
   key: 'customers', title: 'Customers', icon: '☺', group: 'People', perm: 'customers.view', writePerm: 'customers.manage', delPerm: 'customers.delete', endpoint: 'customers', dataset: 'customers', singular: 'customer',
-  search: 'Search name, phone, email, TIN…', filters: [{ param: 'active', label: 'State', options: STATUS.active }],
+  search: 'Search name, phone, email, TIN…', filters: [{ param: 'active', label: 'State', options: STATUS.active }, { param: 'prepaid', label: 'Prepaid', options: [{ value: '1', label: 'Has prepaid account' }, { value: '0', label: 'No prepaid account' }] }],
   fields: [{ name: 'name', label: 'Name', required: true, full: true }, ...contactFields, { name: 'vat_number', label: 'VAT number' }, { name: 'notes', label: 'Notes', type: 'textarea', full: true, rows: 2 }, { name: 'active', label: 'Active', type: 'checkbox', full: true }],
-  cell: { name: (v) => `<b>${esc(v)}</b>` },
-  extraActions: (r) => btn('sales', 'Sales'),
+  cell: { name: (v) => `<b>${esc(v)}</b>`, prepaid_balance: (v) => (v === null || v === undefined ? '<span class="muted">—</span>' : `<b>${fmt.money(v)}</b>`) },
+  extraActions: (r) => btn('sales', 'Sales') + (has('prepaid.view') ? (r.has_prepaid ? btn('statement', 'Prepaid') + (has('prepaid.topup') ? btn('topup', 'Top up', 'primary') : '') : has('prepaid.topup') && r.active ? btn('open', 'Open prepaid') : '') : ''),
 });
-PAGE_ACTIONS.customers = (act, r) => {
+PAGE_ACTIONS.customers = async (act, r, table) => {
+  if (act === 'open') {
+    if (await confirmDialog({ title: 'Open prepaid account', message: `Open a prepaid account for ${r.name}? They can then top it up and pay with the balance at the POS.`, confirmLabel: 'Open account' })) {
+      try { await api.post(`/prepaid/${r.id}/open`); toast('Prepaid account opened', 'ok'); table.reload(); prepaidTopup(r, table); } catch (e) { fail(e); }
+    }
+    return;
+  }
+  if (act === 'topup') return prepaidTopup(r, table);
+  if (act === 'statement') return prepaidStatement(r, table);
   if (act !== 'sales') return;
   const m = modal({ title: `Sales — ${r.name}`, size: 'wide', body: '<div id="h"></div>', footer: false });
   new DataTable($('#h', m.body), { dataset: 'sales', params: { customer_id: r.id }, filters: [{ param: 'status', label: 'Status', options: STATUS.sale }, ...dateFilters()], onAction: (a, row) => showSale(row.id), actions: () => btn('view', 'View'), cell: { number: (v) => `<b>${esc(v)}</b>` } });
 };
+
+/* ---------- Prepaid accounts ---------- */
+async function prepaidTopup(c, table) {
+  let s;
+  try { s = await api.get('/prepaid/' + c.id); } catch (e) { return fail(e); }
+  const keys = activeMethodKeys().filter((k) => k !== 'prepaid');
+  let method = 'cash_usd';
+  const body = document.createElement('div');
+  body.innerHTML = `<div class="pay-summary"><div class="row"><span>Customer</span><b>${esc(c.name)}</b></div><div class="row"><span>Current balance</span><b>${fmt.money(s.balance)}</b></div></div>
+    <div class="pay-methods" id="pm">${keys.map((k) => `<button type="button" data-m="${k}" class="${k === method ? 'on' : ''}">${esc(methodOf(k).label)}</button>`).join('')}</div>
+    <form id="tf"><div class="form-grid"><label><span id="amtLbl"></span><input id="amt" type="number" step="0.01" min="0.01" inputmode="decimal" autocomplete="off" required></label>
+      <div id="mobF" style="display:contents"><label>Customer mobile number<input id="phone" inputmode="tel" placeholder="0771234567"></label>
+      <label class="full">Transaction reference<input id="ref" placeholder="From the payment confirmation SMS"></label></div>
+      <div class="full muted small" id="eq"></div></div><div class="error hidden" id="terr" style="margin-top:10px"></div></form>
+    <p class="muted small" style="margin:10px 0 0">The money is counted in your open POS session (cash goes into the drawer total on the Z report).</p>`;
+  const m = modal({ title: 'Top up prepaid account', size: 'mid', body, footer: '<button class="btn" data-c>Cancel</button><button class="btn primary lg" data-ok>Add top-up</button>' });
+  const $b = (q) => $(q, body);
+  const err = (t) => { const e = $b('#terr'); if (!e) return; e.textContent = t || ''; e.classList.toggle('hidden', !t); };
+  const eq = () => { const mm = methodOf(method), a = Number($b('#amt').value); $b('#eq').textContent = a > 0 && mm.currency !== 'USD' ? `Credits ${fmt.money(round2(a / rateOf(mm.currency)))} at 1 USD = ${fmt.num(rateOf(mm.currency))} ${mm.currency}` : ''; };
+  const setMethod = (k) => {
+    method = k; const mm = methodOf(k);
+    $$('#pm button', body).forEach((b) => b.classList.toggle('on', b.dataset.m === k));
+    $b('#amtLbl').textContent = `Amount received (${mm.currency})`;
+    $b('#mobF').style.display = mm.mobile ? 'contents' : 'none'; $b('#mobF').classList.toggle('hidden', !mm.mobile);
+    eq(); $b('#amt').focus();
+  };
+  $b('#pm').addEventListener('click', (e) => { const b = e.target.closest('[data-m]'); if (b) { err(''); setMethod(b.dataset.m); } });
+  $b('#amt').addEventListener('input', eq);
+  $('[data-c]', m.foot).onclick = m.close;
+  const submit = async () => {
+    err('');
+    const amount = Number($b('#amt').value);
+    if (!(amount > 0)) return err('Enter the amount received');
+    const btnOk = $('[data-ok]', m.foot); btnOk.disabled = true;
+    try {
+      const res = await api.post(`/prepaid/${c.id}/topup`, { method, amount, phone: $b('#phone').value, reference: $b('#ref').value });
+      table.reload();
+      body.innerHTML = `<div class="change-box"><div>Top-up complete for ${esc(c.name)}</div><div class="big">${fmt.money(res.credited_usd)}</div></div>
+        <div class="pay-summary"><div class="row"><span>New balance</span><span class="big">${fmt.money(res.balance)}</span></div></div>`;
+      m.foot.innerHTML = '<button class="btn" data-pr>🖨 Print receipt</button><button class="btn primary" data-done>Done</button>';
+      $('[data-pr]', m.foot).onclick = () => openDoc(`/prepaid/topups/${res.id}/receipt.html?print=1`);
+      $('[data-done]', m.foot).onclick = m.close;
+    } catch (e2) { err(e2.message); btnOk.disabled = false; }
+  };
+  $('[data-ok]', m.foot).onclick = submit;
+  $b('#tf').addEventListener('submit', (e) => { e.preventDefault(); submit(); });
+  setMethod(method);
+}
+
+async function prepaidStatement(c, table) {
+  let s;
+  try { s = await api.get('/prepaid/' + c.id); } catch (e) { return fail(e); }
+  const m = modal({ title: `Prepaid account — ${c.name}`, size: 'wide', footer: false, body: `<div class="pay-summary" style="margin-bottom:12px"><div class="row"><span>Balance</span><span class="big" id="pbal">${fmt.money(s.balance)}</span>
+    ${has('prepaid.adjust') ? '<button class="btn small" id="padj">Adjust balance…</button>' : ''}</div></div><div id="h"></div>` });
+  const t = new DataTable($('#h', m.body), {
+    dataset: 'prepaid_transactions', params: { customer_id: c.id }, pdf: true,
+    filters: [{ param: 'type', label: 'Type', options: ['topup', 'payment', 'refund', 'adjustment'].map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })) }, ...dateFilters()],
+    cell: { amount_usd: (v) => `<b style="color:var(--${v < 0 ? 'bad' : 'ok'})">${v > 0 ? '+' : ''}${fmt.money(v)}</b>` },
+  });
+  const adj = $('#padj', m.body);
+  if (adj) adj.onclick = () => formModal({
+    title: 'Adjust prepaid balance', submitLabel: 'Apply',
+    fields: [{ name: 'amount', label: 'Amount (USD) — negative to take off', type: 'number', step: '0.01', required: true, help: 'A correction to the balance only. It does not move cash in the drawer.' }, { name: 'note', label: 'Reason', required: true, full: true }],
+    onSubmit: async (v) => { const r = await api.post(`/prepaid/${c.id}/adjust`, v); $('#pbal', m.body).textContent = fmt.money(r.balance); toast('Balance adjusted', 'ok'); t.reload(); table.reload(); },
+  });
+}
 
 crudPage({
   key: 'suppliers', title: 'Suppliers', icon: '⛟', group: 'People', perm: 'suppliers.view', writePerm: 'suppliers.manage', endpoint: 'suppliers', dataset: 'suppliers', singular: 'supplier',
@@ -763,7 +837,9 @@ const REPORT_INFO = {
   payments: { desc: 'Cash up: payments by method (USD, ZAR, EcoCash, OneMoney, InnBucks).', f: ['from', 'to', 'method'] },
   purchases: { desc: 'Purchase orders by supplier and status.', f: ['from', 'to', 'status', 'supplier_id'] },
   receipts: { desc: 'Goods received notes: what arrived, from whom, against which order, and its value.', f: ['from', 'to', 'supplier_id'] },
-  customers: { desc: 'Customer list with order count and lifetime spend.', f: [] },
+  customers: { desc: 'Customer list with order count, lifetime spend and prepaid balance.', f: [] },
+  prepaid_accounts: { desc: 'Prepaid accounts: amount topped up, spent and the balance each customer holds.', f: [] },
+  prepaid_transactions: { desc: 'The prepaid ledger: top-ups, payments, refunds and manual adjustments.', f: ['from', 'to'] },
   suppliers: { desc: 'Supplier list with products supplied and purchase totals.', f: [] },
   categories: { desc: 'Product categories and product counts.', f: [] },
   users: { desc: 'System users and roles.', f: [] },
@@ -783,7 +859,7 @@ PAGES.reports = {
       const info = REPORT_INFO[r.key];
       const f = info.f.map((k) => (k === 'status' && r.key === 'sales' ? sel('status', 'Status', STATUS.sale) : k === 'status' && r.key === 'purchases' ? sel('status', 'Status', STATUS.po) : ctl[k]())).join('');
       return `<div class="card report-card" data-r="${r.key}"><h2>${esc(r.title)}</h2><p>${esc(info.desc)}</p>${f ? `<div class="row">${f}</div>` : ''}
-        <div class="row"><button class="btn primary" data-pdf>⬇ Download PDF</button><button class="btn" data-view>View table</button></div></div>`;
+        <div class="row"><button class="btn primary" data-pdf>⬇ PDF</button><button class="btn primary" data-xlsx>⬇ Excel (.xlsx)</button><button class="btn" data-view>View table</button></div></div>`;
     }).join('') + '</div>';
     const params = (card) => Object.fromEntries($$('[data-f]', card).filter((i) => i.value).map((i) => [i.dataset.f, i.value]));
     view.addEventListener('click', (e) => {
@@ -791,6 +867,7 @@ PAGES.reports = {
       if (!card) return;
       const key = card.dataset.r;
       if (e.target.closest('[data-pdf]')) window.open(`/api/data/${key}/pdf?${new URLSearchParams(params(card))}`, '_blank');
+      if (e.target.closest('[data-xlsx]')) window.location.href = `/api/data/${key}/xlsx?${new URLSearchParams(params(card))}`;   // downloads as an attachment
       if (e.target.closest('[data-view]')) {
         const m = modal({ title: list.find((r) => r.key === key).title, size: 'wide', body: '<div id="h"></div>', footer: false });
         new DataTable($('#h', m.body), { dataset: key, params: params(card) });

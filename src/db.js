@@ -211,6 +211,30 @@ CREATE TABLE IF NOT EXISTS price_list_items (
 );
 `);
 
+// ---- prepaid customer accounts: a ledger of signed USD amounts; the balance is the sum
+db.exec(`
+CREATE TABLE IF NOT EXISTS prepaid_accounts (
+  customer_id INTEGER PRIMARY KEY REFERENCES customers(id),
+  active INTEGER NOT NULL DEFAULT 1,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (${NOW})
+);
+CREATE TABLE IF NOT EXISTS prepaid_txns (
+  id INTEGER PRIMARY KEY,
+  customer_id INTEGER NOT NULL REFERENCES customers(id),
+  type TEXT NOT NULL CHECK (type IN ('topup','payment','refund','adjustment')),
+  amount_usd REAL NOT NULL,            -- + adds to the balance, - spends it
+  method TEXT, currency TEXT, tendered REAL, rate REAL, reference TEXT, phone TEXT,   -- how a top-up was paid
+  sale_id INTEGER REFERENCES sales(id),
+  session_id INTEGER REFERENCES pos_sessions(id),
+  user_id INTEGER REFERENCES users(id),
+  note TEXT,
+  created_at TEXT NOT NULL DEFAULT (${NOW})
+);
+CREATE INDEX IF NOT EXISTS idx_prepaid_customer ON prepaid_txns(customer_id);
+CREATE INDEX IF NOT EXISTS idx_prepaid_session ON prepaid_txns(session_id);
+`);
+
 // users.role used to allow only admin/manager/cashier; rebuild the table (same data) so the Stock Controller role fits.
 if (!db.prepare("SELECT sql FROM sqlite_master WHERE name = 'users'").get().sql.includes('stock_controller')) {
   db.pragma('foreign_keys = OFF');
