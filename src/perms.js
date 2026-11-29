@@ -5,60 +5,70 @@
  */
 const { db } = require('./db');
 
-// [key, label, manager default, cashier default]
+// [key, label, manager default, cashier default, stock controller default, locked]
 const GROUPS = [
   ['Point of sale', [
-    ['pos.sell', 'Use the POS: open/close own session and make sales', 1, 1],
-    ['pos.discount', 'Give discounts (up to the discount limit in Settings)', 1, 1],
-    ['pos.discount_unlimited', 'Give discounts above the limit', 1, 0],
-    ['sales.invoice', 'Issue fiscal tax invoices', 1, 1],
+    ['pos.sell', 'Use the POS: open/close own session and make sales', 1, 1, 0],
+    ['pos.discount', 'Give discounts (up to the discount limit in Settings)', 1, 1, 0],
+    ['pos.discount_unlimited', 'Give discounts above the limit', 1, 0, 0],
+    ['sales.invoice', 'Issue fiscal tax invoices', 1, 1, 0],
   ]],
   ['Sales & sessions', [
-    ['sales.view', 'View own sales', 1, 1],
-    ['sales.view_all', "View all users' sales", 1, 0],
-    ['sales.void', 'Void sales', 1, 0],
-    ['sessions.view', 'View own sessions & Z reports', 1, 1],
-    ['sessions.view_all', "View all users' sessions & Z reports", 1, 0],
-    ['sessions.close_others', "Close other users' sessions", 1, 0],
+    ['sales.view', 'View own sales', 1, 1, 0],
+    ['sales.view_all', "View all users' sales", 1, 0, 0],
+    ['sales.void', 'Void sales', 1, 0, 0],
+    ['sessions.view', 'View own sessions & Z reports', 1, 1, 0],
+    ['sessions.view_all', "View all users' sessions & Z reports", 1, 0, 0],
+    ['sessions.close_others', "Close other users' sessions", 1, 0, 0],
   ]],
   ['Inventory', [
-    ['products.view', 'View products and categories', 1, 1],
-    ['products.manage', 'Create, edit and delete products and categories', 1, 0],
-    ['stock.adjust', 'Adjust stock levels', 1, 0],
-    ['stock.movements', 'View the stock movement ledger', 1, 0],
-    ['purchases.view', 'View purchase orders and goods received notes', 1, 0],
-    ['purchases.manage', 'Create, edit, cancel and close purchase orders', 1, 0],
-    ['purchases.receive', 'Receive stock (GRNs)', 1, 0],
+    ['products.view', 'View products and categories', 1, 1, 1],
+    ['products.manage', 'Create, edit and delete products and categories', 1, 0, 1],
+    ['stock.adjust', 'Adjust stock levels', 1, 0, 1],
+    ['stock.movements', 'View the stock movement ledger', 1, 0, 1],
+    ['purchases.view', 'View purchase orders and goods received notes', 1, 0, 1],
+    ['purchases.manage', 'Create, edit, cancel and close purchase orders', 1, 0, 1],
+    ['purchases.receive', 'Receive stock (GRNs)', 1, 0, 1],
   ]],
   ['People', [
-    ['customers.view', 'View customers', 1, 1],
-    ['customers.manage', 'Create and edit customers', 1, 1],
-    ['customers.delete', 'Delete customers', 1, 0],
-    ['suppliers.view', 'View suppliers', 1, 0],
-    ['suppliers.manage', 'Create, edit and delete suppliers', 1, 0],
+    ['customers.view', 'View customers', 1, 1, 0],
+    ['customers.manage', 'Create and edit customers', 1, 1, 0],
+    ['customers.delete', 'Delete customers', 1, 0, 0],
+    ['suppliers.view', 'View suppliers', 1, 0, 1],
+    ['suppliers.manage', 'Create, edit and delete suppliers', 1, 0, 1],
   ]],
   ['Dashboard & reports', [
-    ['dashboard.financials', 'See profit and stock value on the dashboard', 1, 0],
-    ['reports.view', 'Open the Reports page and financial/stock reports', 1, 0],
+    ['dashboard.financials', 'See profit and stock value on the dashboard', 1, 0, 0],
+    ['reports.view', 'Open the Reports page and financial/stock reports', 1, 0, 1],
   ]],
   ['Administration (administrators only)', [
-    ['users.manage', 'Manage users', 0, 0, true],
-    ['settings.manage', 'Change system settings', 0, 0, true],
-    ['permissions.manage', 'Manage roles and permissions', 0, 0, true],
+    ['users.manage', 'Manage users', 0, 0, 0, true],
+    ['settings.manage', 'Change system settings', 0, 0, 0, true],
+    ['permissions.manage', 'Manage roles and permissions', 0, 0, 0, true],
   ]],
 ];
 
-const CATALOGUE = GROUPS.flatMap(([group, items]) => items.map(([key, label, m, c, locked]) => ({ key, label, group, manager: !!m, cashier: !!c, locked: !!locked })));
+const CATALOGUE = GROUPS.flatMap(([group, items]) => items.map(([key, label, m, c, sc, locked]) => ({ key, label, group, manager: !!m, cashier: !!c, stock_controller: !!sc, locked: !!locked })));
 const KEYS = new Set(CATALOGUE.map((p) => p.key));
 const ASSIGNABLE = new Set(CATALOGUE.filter((p) => !p.locked).map((p) => p.key));
-const ROLES = ['manager', 'cashier']; // editable roles; admin is implicit
+const ROLES = ['manager', 'cashier', 'stock_controller']; // editable roles; admin is implicit
+const ROLE_LABELS = { admin: 'Administrator', manager: 'Manager', cashier: 'Cashier', stock_controller: 'Stock Controller' };
 
 function defaultsFor(role) { return CATALOGUE.filter((p) => !p.locked && p[role]).map((p) => p.key); }
 
+/** Give each role its default permissions once (a role added in a later version is seeded when first seen; edits are never overwritten). */
 function seed() {
-  if (db.prepare('SELECT COUNT(*) c FROM role_permissions').get().c > 0) return;
   const ins = db.prepare('INSERT OR IGNORE INTO role_permissions(role, permission) VALUES (?,?)');
-  db.transaction(() => ROLES.forEach((r) => defaultsFor(r).forEach((p) => ins.run(r, p))))();
+  const mark = db.prepare("INSERT OR IGNORE INTO settings(key, value) VALUES (?, '1')");
+  db.transaction(() => {
+    for (const r of ROLES) {
+      const seeded = db.prepare("SELECT 1 FROM settings WHERE key = ?").get('roleseed_' + r)
+        || db.prepare('SELECT 1 FROM role_permissions WHERE role = ?').get(r);   // roles from before this marker already have rows
+      if (seeded) { mark.run('roleseed_' + r); continue; }
+      defaultsFor(r).forEach((p) => ins.run(r, p));
+      mark.run('roleseed_' + r);
+    }
+  })();
 }
 
 function rolePerms(role) {
@@ -85,7 +95,7 @@ const can = (user, perm) => {
 };
 
 function setRolePerms(role, perms) {
-  if (!ROLES.includes(role)) throw Object.assign(new Error('Only the manager and cashier roles can be edited'), { status: 400 });
+  if (!ROLES.includes(role)) throw Object.assign(new Error('That role cannot be edited'), { status: 400 });
   const list = [...new Set(perms)].filter((p) => ASSIGNABLE.has(p));
   db.transaction(() => {
     db.prepare('DELETE FROM role_permissions WHERE role = ?').run(role);
@@ -105,4 +115,4 @@ function setUserOverrides(userId, overrides) {
   })();
 }
 
-module.exports = { CATALOGUE, ROLES, defaultsFor, seed, rolePerms, userOverrides, effective, can, setRolePerms, setUserOverrides };
+module.exports = { CATALOGUE, ROLES, ROLE_LABELS, defaultsFor, seed, rolePerms, userOverrides, effective, can, setRolePerms, setUserOverrides };

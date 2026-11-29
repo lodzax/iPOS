@@ -14,6 +14,8 @@ const fmt = {
   cur: (n, code) => (!code || code === 'USD' ? fmt.money(n) : `${symOf(code)} ${fmt.plain(n)}`),
   dt: (s) => (s ? String(s).slice(0, 16) : ''),
 };
+const ROLE_LABEL = { admin: 'Administrator', manager: 'Manager', cashier: 'Cashier', stock_controller: 'Stock Controller' };
+const roleName = (r) => ROLE_LABEL[r] || String(r).replace(/_/g, ' ');
 const session = { user: null, settings: {}, currencies: [] };   // currencies: every currency; USD is the base (rate 1)
 const curActive = () => session.currencies.filter((c) => c.active);
 const curOf = (code) => session.currencies.find((c) => c.code === code);
@@ -28,6 +30,43 @@ function methodOf(key) {
 }
 const activeMethodKeys = () => [...curActive().map((c) => 'cash_' + c.code.toLowerCase()), ...Object.keys(MOBILE)];
 const allMethodKeys = () => [...session.currencies.map((c) => 'cash_' + c.code.toLowerCase()), ...Object.keys(MOBILE)];
+/* Theme: the administrator picks three colours (brand, page background, sidebar); everything else is derived from them. */
+const THEME_DEFAULT = { brand: '#972828', bg: '#f6efdc', side: '#5a1717' };   // maroon & cream
+const THEME_PRESETS = [
+  { name: 'Maroon & Cream', ...THEME_DEFAULT },
+  { name: 'Ocean Blue', brand: '#2563eb', bg: '#f3f5f9', side: '#0f172a' },
+  { name: 'Forest & Sand', brand: '#2f6b3f', bg: '#f4f1e6', side: '#173a23' },
+  { name: 'Royal Purple', brand: '#6d3fb5', bg: '#f5f2fa', side: '#2a1850' },
+  { name: 'Burnt Orange', brand: '#c2540a', bg: '#fbf4ec', side: '#4a2208' },
+  { name: 'Slate & Teal', brand: '#0f766e', bg: '#f1f5f5', side: '#10302e' },
+];
+const hexRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const rgbHex = (c) => '#' + c.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
+const mix = (a, b, t) => rgbHex(hexRgb(a).map((v, i) => v + (hexRgb(b)[i] - v) * t));   // t=0 -> a, t=1 -> b
+const lum = (h) => { const [r, g, b] = hexRgb(h).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const onColour = (h) => (lum(h) > 0.4 ? '#1f2937' : '#ffffff');   // readable text on a colour
+const validHex = (h) => /^#[0-9a-fA-F]{6}$/.test(String(h || ''));
+function applyTheme(t) {
+  const th = { ...THEME_DEFAULT };
+  for (const k of Object.keys(th)) if (t && validHex(t[k])) th[k] = t[k].toLowerCase();
+  const dark = lum(th.bg) < 0.2;   // a dark background colour gets light text and lighter surfaces
+  const v = {
+    '--brand': th.brand, '--brand-ink': onColour(th.brand), '--brand-soft': dark ? mix(th.brand, th.bg, 0.55) : mix(th.brand, '#ffffff', 0.86),
+    '--bg': th.bg,
+    '--panel': dark ? mix(th.bg, '#ffffff', 0.06) : mix(th.bg, '#ffffff', 0.7),
+    '--soft': dark ? mix(th.bg, '#ffffff', 0.1) : mix(th.bg, '#000000', 0.045),
+    '--line': dark ? mix(th.bg, '#ffffff', 0.18) : mix(th.bg, '#000000', 0.12),
+    '--ink': dark ? '#e5e7eb' : '#1f2937', '--muted': dark ? '#9ca3af' : '#6b7280',
+    '--side': th.side, '--side-ink': lum(th.side) < 0.4 ? mix(th.side, '#ffffff', 0.8) : '#1f2937',
+    '--nav-group': lum(th.side) < 0.4 ? mix(th.side, '#ffffff', 0.5) : '#4b5563',
+  };
+  const root = document.documentElement.style;
+  for (const [k, val] of Object.entries(v)) root.setProperty(k, val);
+  return th;
+}
+const themeSave = (t) => { try { localStorage.setItem('theme', JSON.stringify(t)); } catch { /* storage unavailable: the theme is simply fetched each visit */ } };
+try { applyTheme(JSON.parse(localStorage.getItem('theme') || 'null')); } catch { applyTheme(null); }   // no flash of the old colours
+async function loadTheme() { try { const t = await fetch('/api/theme').then((r) => r.json()); themeSave(t); applyTheme(t); return t; } catch { return null; } }
 async function loadCurrencies() { session.currencies = await api.get('/currencies'); }
 
 const has = (perm) => !!session.user && session.user.permissions.includes(perm);

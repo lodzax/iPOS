@@ -9,7 +9,7 @@ const PORT = 3900 + Math.floor(Math.random() * 90);
 const BASE = `http://127.0.0.1:${PORT}`;
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inv-test-'));
 const srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-  env: { ...process.env, PORT, DATA_DIR: dir, ADMIN_PASSWORD: 'Admin#12345' }, stdio: 'inherit',
+  env: { ...process.env, PORT, DATA_DIR: dir, ADMIN_PASSWORD: 'Admin#12345', LOGIN_RATE_LIMIT: '1000' }, stdio: 'inherit',
 });
 
 let cookie = '';
@@ -286,6 +286,28 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   const lim = await ok('GET', '/api/data/products?limit=1'); assert.ok(lim.rows.length === 1); step('manager role can be restricted');
   await login('admin', 'Admin#12345');
   const adm = (await ok('GET', '/api/data/users')).rows.find((u) => u.username === 'admin');
+  // Stock Controller role
+  await login('admin', 'Admin#12345');
+  const sc = await ok('POST', '/api/users', { username: 'stock1', full_name: 'Stock One', role: 'stock_controller', password: 'Stock#12345' });
+  const rolesNow = await ok('GET', '/api/permissions'); assert.ok(rolesNow.roles.stock_controller.includes('stock.adjust') && !rolesNow.roles.stock_controller.includes('pos.sell'));
+  await fail('POST', '/api/users', { username: 'bad1', full_name: 'Bad', role: 'warehouse', password: 'Whatever#123' }, 400);
+  const scLogin = await login('stock1', 'Stock#12345'); assert.strictEqual(scLogin.role, 'stock_controller');
+  assert.ok(scLogin.permissions.includes('purchases.receive') && scLogin.permissions.includes('products.manage') && !scLogin.permissions.includes('pos.sell'));
+  await ok('GET', '/api/data/products?limit=1'); await ok('GET', '/api/data/purchases'); await ok('GET', '/api/data/movements');
+  await fail('GET', '/api/session/current', null, 403); await fail('PUT', '/api/settings', { business_name: 'x' }, 403); await fail('GET', '/api/users/' + sc.id, null, 403);
+  step('Stock Controller role: stock, purchasing and suppliers yes; POS, settings, users no');
+  await login('admin', 'Admin#12345');
+  await ok('PUT', '/api/permissions/roles/stock_controller', { permissions: ['products.view'] });
+  await login('stock1', 'Stock#12345'); await fail('POST', '/api/stock/adjust', { product_id: 1, qty: 1, reason: 'x' }, 403); step('Stock Controller permissions are editable');
+  await login('admin', 'Admin#12345');
+
+  // theme colours: public read, validated admin write
+  cookie = ''; const th0 = await ok('GET', '/api/theme'); assert.deepStrictEqual(th0, { brand: '#972828', bg: '#f6efdc', side: '#5a1717' });
+  await login('admin', 'Admin#12345');
+  await fail('PUT', '/api/settings', { theme_brand: 'red' }, 400); await fail('PUT', '/api/settings', { theme_bg: '#12345' }, 400);
+  await ok('PUT', '/api/settings', { theme_brand: '#0F766E' }); cookie = ''; assert.strictEqual((await ok('GET', '/api/theme')).brand, '#0f766e');
+  await login('till1', 'Cashier#123'); await fail('PUT', '/api/settings', { theme_brand: '#000000' }, 403);
+  await login('admin', 'Admin#12345'); await ok('PUT', '/api/settings', { theme_brand: '#972828' }); step('theme: maroon & cream default, public read, validated admin-only write');
   await fail('PUT', `/api/users/${adm.id}/permissions`, { overrides: { 'pos.sell': 'deny' } }, 400); step('administrators cannot be restricted');
 
   console.log(`\nAll ${n} checks passed.`);

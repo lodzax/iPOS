@@ -22,6 +22,8 @@ const id = (req) => {
 };
 
 api.use('/auth', authRouter);
+// the theme is public so the sign-in page can be coloured too (colours only, nothing else)
+api.get('/theme', (req, res) => { const s = getSettings(); res.json({ brand: s.theme_brand, bg: s.theme_bg, side: s.theme_side }); });
 api.use(authenticate);
 api.use('/users', P('users.manage'), usersRouter);
 
@@ -341,7 +343,7 @@ api.delete('/currencies/:code', P('settings.manage'), (req, res) => res.json(cur
 const SETTING_KEYS = {
   business_name: 'string', business_address: 'string', business_phone: 'string', business_email: 'string', business_tin: 'string',
   business_vat: 'string', vat_rate: 'percent', receipt_footer: 'string', max_cashier_discount_pct: 'percent',
-  allow_negative_stock: 'bool', fiscal_device_serial: 'string', fiscal_day: 'string',
+  allow_negative_stock: 'bool', fiscal_device_serial: 'string', fiscal_day: 'string', theme_brand: 'color', theme_bg: 'color', theme_side: 'color',
 };
 api.get('/settings', (req, res) => res.json(getSettings()));
 api.put('/settings', P('settings.manage'), (req, res) => {
@@ -352,6 +354,8 @@ api.put('/settings', P('settings.manage'), (req, res) => {
       let v = String(req.body[k]).trim().slice(0, 300);
       if (type === 'positive' && !(Number(v) > 0)) throw new HttpError(400, `${k.replace(/_/g, ' ')} must be a positive number`);
       if (type === 'percent' && !(Number(v) >= 0 && Number(v) <= 100)) throw new HttpError(400, `${k.replace(/_/g, ' ')} must be between 0 and 100`);
+      if (type === 'color' && !/^#[0-9a-fA-F]{6}$/.test(v)) throw new HttpError(400, `${k.replace(/_/g, ' ')} must be a colour like #972828`);
+      if (type === 'color') v = v.toLowerCase();
       if (type === 'bool') v = v === '1' || v === 'true' ? '1' : '0';
       if (k === 'business_name' && !v) throw new HttpError(400, 'Business name is required');
       up.run(k, v);
@@ -397,7 +401,7 @@ api.get('/reports', (req, res) =>
 
 /* ---------- roles & permissions ---------- */
 api.get('/permissions', P('permissions.manage'), (req, res) => res.json({
-  catalogue: perms.CATALOGUE, roles: Object.fromEntries(perms.ROLES.map((r) => [r, perms.rolePerms(r)])),
+  catalogue: perms.CATALOGUE, role_labels: perms.ROLE_LABELS, roles: Object.fromEntries(perms.ROLES.map((r) => [r, perms.rolePerms(r)])),
   defaults: Object.fromEntries(perms.ROLES.map((r) => [r, perms.defaultsFor(r)])),
 }));
 api.put('/permissions/roles/:role', P('permissions.manage'), (req, res) => {

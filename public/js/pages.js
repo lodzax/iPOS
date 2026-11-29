@@ -811,7 +811,7 @@ PAGES.users = {
         title: id ? 'Edit user' : 'New user', values: u,
         fields: [
           { name: 'username', label: 'Username', required: true, autocomplete: 'off' }, { name: 'full_name', label: 'Full name', required: true },
-          { name: 'role', label: 'Role', type: 'select', required: true, options: [{ value: 'cashier', label: 'Cashier (POS only)' }, { value: 'manager', label: 'Manager' }, { value: 'admin', label: 'Administrator' }] },
+          { name: 'role', label: 'Role', type: 'select', required: true, options: [{ value: 'cashier', label: 'Cashier (POS only)' }, { value: 'stock_controller', label: 'Stock Controller' }, { value: 'manager', label: 'Manager' }, { value: 'admin', label: 'Administrator' }] },
           { name: 'password', label: id ? 'New password (leave blank to keep)' : 'Password', type: 'password', required: !id, autocomplete: 'new-password', help: 'At least 8 characters. The user must change it at next sign-in.' },
           { name: 'active', label: 'Active', type: 'checkbox', full: true },
         ],
@@ -819,7 +819,7 @@ PAGES.users = {
       });
     };
     const t = new DataTable($('#t', el), {
-      dataset: 'users', searchPlaceholder: 'Search users…', filters: [{ param: 'role', label: 'Role', options: ['admin', 'manager', 'cashier'].map((v) => ({ value: v, label: v })) }, { param: 'active', label: 'State', options: STATUS.active }],
+      dataset: 'users', searchPlaceholder: 'Search users…', filters: [{ param: 'role', label: 'Role', options: ['admin', 'manager', 'stock_controller', 'cashier'].map((v) => ({ value: v, label: roleName(v) })) }, { param: 'active', label: 'State', options: STATUS.active }],
       actions: (r) => btn('edit', 'Edit') + (r.role === 'admin' ? '' : btn('perms', 'Permissions')),
       onAction: (a, r) => (a === 'perms' ? userPermissions(r) : open(r.id)),
     });
@@ -837,19 +837,20 @@ PAGES.roles = {
   title: 'Roles & Permissions', icon: '⛨', perm: 'permissions.manage', group: 'Admin',
   async render(view) {
     const d = await api.get('/permissions');
-    const roleSets = { manager: new Set(d.roles.manager), cashier: new Set(d.roles.cashier) };
+    const ROLES = Object.keys(d.roles);
+    const roleSets = Object.fromEntries(ROLES.map((r) => [r, new Set(d.roles[r])]));
     const el = section(view, `<div class="card-head"><div><h2>Roles &amp; permissions</h2><div class="muted small">Choose what each role may do. Changes apply to every user in the role on their next request. Individual users can be given extra or fewer permissions from the Users page.</div></div>
       <div style="display:flex;gap:8px"><button class="btn" id="reset">Restore defaults</button><button class="btn primary" id="save">Save changes</button></div></div>
-      <div class="table-wrap"><table class="dt"><thead><tr><th>Permission</th><th style="text-align:center;width:110px">Administrator</th><th style="text-align:center;width:110px">Manager</th><th style="text-align:center;width:110px">Cashier</th></tr></thead>
+      <div class="table-wrap"><table class="dt"><thead><tr><th>Permission</th><th style="text-align:center;width:110px">Administrator</th>${ROLES.map((r) => `<th style="text-align:center;width:110px">${esc(roleName(r))}</th>`).join('')}</tr></thead>
       <tbody>${groupRows(d.catalogue, (p) => `<tr><td>${esc(p.label)}</td><td style="text-align:center" class="muted">✓</td>
-        ${['manager', 'cashier'].map((r) => `<td style="text-align:center">${p.locked ? '<span class="muted small">admin only</span>' : `<input type="checkbox" data-r="${r}" data-p="${p.key}" ${roleSets[r].has(p.key) ? 'checked' : ''} aria-label="${esc(p.label)} for ${r}">`}</td>`).join('')}</tr>`)}</tbody></table></div>`);
+        ${ROLES.map((r) => `<td style="text-align:center">${p.locked ? '<span class="muted small">admin only</span>' : `<input type="checkbox" data-r="${r}" data-p="${p.key}" ${roleSets[r].has(p.key) ? 'checked' : ''} aria-label="${esc(p.label)} for ${r}">`}</td>`).join('')}</tr>`)}</tbody></table></div>`);
     $('#reset', el).onclick = () => {
       $$('input[data-p]', el).forEach((i) => { i.checked = d.defaults[i.dataset.r].includes(i.dataset.p); });
       toast('Defaults restored — click Save to apply');
     };
     $('#save', el).onclick = async () => {
       try {
-        for (const r of ['manager', 'cashier']) await api.put(`/permissions/roles/${r}`, { permissions: $$(`input[data-r=${r}]:checked`, el).map((i) => i.dataset.p) });
+        for (const r of ROLES) await api.put(`/permissions/roles/${r}`, { permissions: $$(`input[data-r=${r}]:checked`, el).map((i) => i.dataset.p) });
         toast('Permissions saved', 'ok');
       } catch (e) { fail(e); }
     };
@@ -870,6 +871,40 @@ async function userPermissions(u) {
     const overrides = Object.fromEntries($$('select[data-p]', m.body).filter((x) => x.value).map((x) => [x.dataset.p, x.value]));
     try { await api.put(`/users/${u.id}/permissions`, { overrides }); toast('Permissions saved', 'ok'); m.close(); } catch (e) { fail(e); }
   };
+}
+
+/* ---------- Appearance (inside Settings): theme colours for the whole system ---------- */
+function themeCard(el, s) {
+  const saved = { brand: s.theme_brand, bg: s.theme_bg, side: s.theme_side };
+  const cur = { ...THEME_DEFAULT, ...Object.fromEntries(Object.entries(saved).filter(([, v]) => validHex(v))) };
+  const FIELDS = [['brand', 'Main colour', 'Buttons, links, highlights'], ['bg', 'Background', 'Page and card tones'], ['side', 'Sidebar', 'Menu panel']];
+  el.innerHTML = `<div class="card-head"><h2>Appearance</h2></div>
+    <p class="help" style="margin:4px 0 12px">Pick a ready-made theme or choose your own colours. The theme applies to everyone who signs in. The default is maroon and cream.</p>
+    <div class="presets">${THEME_PRESETS.map((p, i) => `<button type="button" class="preset" data-i="${i}" title="${esc(p.name)}"><span class="sw"><i style="background:${p.side}"></i><i style="background:${p.brand}"></i><i style="background:${p.bg}"></i></span>${esc(p.name)}</button>`).join('')}</div>
+    <div class="form-grid" style="margin-top:14px">${FIELDS.map(([k, label, help]) => `<label>${label}<span class="colour"><input type="color" data-c="${k}" value="${cur[k]}"><input data-h="${k}" value="${cur[k]}" maxlength="7" spellcheck="false" aria-label="${label} hex"></span><div class="help">${help}</div></label>`).join('')}</div>
+    <div style="display:flex;gap:8px;margin-top:14px"><button class="btn primary" id="thSave">Save theme</button><button class="btn" id="thDefault">Maroon &amp; cream (default)</button><button class="btn ghost" id="thUndo">Undo changes</button></div>`;
+  const show = () => {
+    for (const [k] of FIELDS) { $(`[data-c=${k}]`, el).value = cur[k]; $(`[data-h=${k}]`, el).value = cur[k]; }
+    applyTheme(cur);
+  };
+  el.addEventListener('input', (e) => {
+    const c = e.target.dataset.c, h = e.target.dataset.h;
+    if (c) { cur[c] = e.target.value; $(`[data-h=${c}]`, el).value = e.target.value; applyTheme(cur); }
+    else if (h && validHex(e.target.value)) { cur[h] = e.target.value.toLowerCase(); $(`[data-c=${h}]`, el).value = cur[h]; applyTheme(cur); }
+  });
+  el.addEventListener('click', async (e) => {
+    const pr = e.target.closest('.preset');
+    if (pr) { const p = THEME_PRESETS[Number(pr.dataset.i)]; Object.assign(cur, { brand: p.brand, bg: p.bg, side: p.side }); show(); }
+    else if (e.target.closest('#thDefault')) { Object.assign(cur, THEME_DEFAULT); show(); }
+    else if (e.target.closest('#thUndo')) { Object.assign(cur, { ...THEME_DEFAULT, ...Object.fromEntries(Object.entries(saved).filter(([, v]) => validHex(v))) }); show(); }
+    else if (e.target.closest('#thSave')) {
+      try {
+        const r = await api.put('/settings', { theme_brand: cur.brand, theme_bg: cur.bg, theme_side: cur.side });
+        Object.assign(saved, { brand: r.theme_brand, bg: r.theme_bg, side: r.theme_side }); session.settings = r;
+        themeSave({ brand: r.theme_brand, bg: r.theme_bg, side: r.theme_side }); toast('Theme saved', 'ok');
+      } catch (err) { fail(err); }
+    }
+  });
 }
 
 /* ---------- Currencies (inside Settings): USD is the base; the administrator sets every other currency's rate ---------- */
@@ -938,7 +973,9 @@ PAGES.settings = {
         ${f('fiscal_device_serial', 'Fiscal device serial no.')}${f('fiscal_day', 'Current fiscal day')}
         <div class="full help">Fiscal fields appear on tax invoices. Exchange rates are managed under Currencies below.</div></div></div>
       <div style="grid-column:1/-1"><button class="btn primary" type="submit">Save settings</button></div></form>
+    <div class="card" id="themeCard" style="margin-top:16px"></div>
     <div class="card" id="curCard" style="margin-top:16px"></div>`;
+    themeCard($('#themeCard', view), s);
     currencyCard($('#curCard', view));
     $('#sf', view).addEventListener('submit', async (e) => {
       e.preventDefault();

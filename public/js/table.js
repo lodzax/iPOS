@@ -104,7 +104,7 @@ class DataTable {
       case 'datetime': return esc(fmt.dt(v));
       case 'default': return v ? '<span class="badge ok">Default</span>' : '<span class="muted">—</span>';
       case 'active': return `<span class="badge ${v ? 'active' : 'inactive'}">${v ? 'Active' : 'Inactive'}</span>`;
-      case 'status': return `<span class="badge ${esc(v)}">${esc(v)}</span>`;
+      case 'status': return `<span class="badge ${esc(v)}">${esc(String(v).replace(/_/g, ' '))}</span>`;
       case 'method': return esc(methodOf(v).label);
       default: return esc(v);
     }

@@ -34,7 +34,7 @@ async function startApp(user) {
   $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
   $('#brandName').textContent = session.settings.business_name;
-  $('#userBox').textContent = `${user.full_name} · ${user.role}`;
+  $('#userBox').textContent = `${user.full_name} · ${roleName(user.role)}`;
   buildNav();
   if (!location.hash) location.hash = '#/dashboard';
   await route();
@@ -78,6 +78,7 @@ document.addEventListener('settings-changed', () => { $('#brandName').textConten
 window.addEventListener('hashchange', route);
 
 (async () => {
+  loadTheme();
   try {
     const me = await api.get('/auth/me');
     if (me) await startApp(me); else showLogin();

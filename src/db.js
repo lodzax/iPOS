@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS users (
   username TEXT NOT NULL UNIQUE COLLATE NOCASE,
   full_name TEXT NOT NULL,
   password_hash TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('admin','manager','cashier')),
+  role TEXT NOT NULL CHECK (role IN ('admin','manager','cashier','stock_controller')),
   active INTEGER NOT NULL DEFAULT 1,
   must_change INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (${NOW})
@@ -211,6 +211,23 @@ CREATE TABLE IF NOT EXISTS price_list_items (
 );
 `);
 
+// users.role used to allow only admin/manager/cashier; rebuild the table (same data) so the Stock Controller role fits.
+if (!db.prepare("SELECT sql FROM sqlite_master WHERE name = 'users'").get().sql.includes('stock_controller')) {
+  db.pragma('foreign_keys = OFF');
+  try {
+    db.transaction(() => {
+      db.exec(`CREATE TABLE users_new (
+        id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, full_name TEXT NOT NULL, password_hash TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('admin','manager','cashier','stock_controller')),
+        active INTEGER NOT NULL DEFAULT 1, must_change INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (${NOW}));
+        INSERT INTO users_new(id,username,full_name,password_hash,role,active,must_change,created_at)
+          SELECT id,username,full_name,password_hash,role,active,must_change,created_at FROM users;
+        DROP TABLE users; ALTER TABLE users_new RENAME TO users;`);
+      if (db.pragma('foreign_key_check').length) throw new Error('users migration would break foreign keys');
+    })();
+  } finally { db.pragma('foreign_keys = ON'); }
+}
+
 const DEFAULT_SETTINGS = {
   business_name: 'My Business (Pvt) Ltd',
   business_address: '1 Main Street, Harare, Zimbabwe',
@@ -219,6 +236,9 @@ const DEFAULT_SETTINGS = {
   business_tin: '',
   business_vat: '',
   zar_rate: '18.50',
+  theme_brand: '#972828',   // maroon
+  theme_bg: '#f6efdc',      // cream
+  theme_side: '#5a1717',    // deep maroon
   vat_rate: '15',
   receipt_footer: 'Thank you for shopping with us!',
   max_cashier_discount_pct: '10',

@@ -58,7 +58,7 @@ function ensureAdmin() {
 
 const router = express.Router();
 const loginLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: true, legacyHeaders: false,
+  windowMs: 15 * 60 * 1000, limit: Number(process.env.LOGIN_RATE_LIMIT) || 20, standardHeaders: true, legacyHeaders: false,
   message: { error: 'Too many login attempts. Try again in 15 minutes.' },
 });
 
@@ -103,7 +103,7 @@ const users = express.Router();
 const userSpec = {
   username: { type: 'string', required: true, max: 40, label: 'Username' },
   full_name: { type: 'string', required: true, max: 100, label: 'Full name' },
-  role: { type: 'enum', values: ['admin', 'manager', 'cashier'], required: true, label: 'Role' },
+  role: { type: 'enum', values: ['admin', ...perms.ROLES], required: true, label: 'Role' },
   active: { type: 'bool', default: 1 },
 };
 const adminCount = () => db.prepare("SELECT COUNT(*) c FROM users WHERE role='admin' AND active=1").get().c;

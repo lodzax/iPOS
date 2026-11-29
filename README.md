@@ -19,7 +19,7 @@ Optional demo data (products, customers, suppliers, two weeks of sales and demo 
 
 ```bash
 npm run seed         # only on an empty database; change the passwords afterwards
-npm test             # 70 end-to-end API checks on a throw-away database
+npm test             # 73 end-to-end API checks on a throw-away database
 ```
 
 | Variable | Default | Purpose |
@@ -63,3 +63,8 @@ Run behind an HTTPS reverse proxy in production (session cookies become `Secure`
 - **Mobile money** is recorded manually: the cashier confirms the payment on the customer's phone/SMS and enters the reference. No EcoCash/OneMoney/InnBucks merchant API is called; add that at the payment step if you have merchant credentials.
 - No refunds/returns workflow beyond voiding un-invoiced sales; no multi-branch stock.
 - SQLite fits a single store/server. Back up `DATA_DIR` regularly (the database runs in WAL mode; copy while the app is stopped or use `sqlite3 inventory.db ".backup file"`).
+
+## Roles and theme
+
+- Roles: **Administrator**, **Manager**, **Cashier** and **Stock Controller** (products, stock adjustments and movements, purchase orders, goods receiving, suppliers and reports — no POS, sales, customers or settings). Every role's permissions are editable on the Roles & Permissions page, and individual users can be given extra or fewer permissions.
+- Theme: Settings → Appearance sets three colours (main, background, sidebar) for everyone, with ready-made presets. The default is maroon (`#972828`) and cream.
