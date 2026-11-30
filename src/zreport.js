@@ -49,7 +49,8 @@ function lines(r) {
     row(`${METHOD_LABELS[p.method]} x${p.count}`, `${sy(p.currency)} ${fmtMoney(p.tendered)}`);
     if (p.currency !== 'USD') row('   USD value', fmtMoney(p.usd));
   });
-  row('Change given (USD)', fmtMoney(r.change_usd));
+  const cb = r.cash.change_by_currency;   // reports closed before change was currency-specific only have the USD total
+  if (cb) { if (!cb.length) row('Change given (USD)', fmtMoney(0)); cb.forEach((x) => row(`Change given (${x.code})`, `${sy(x.code)} ${fmtMoney(x.amount)}`)); } else row('Change given (USD)', fmtMoney(r.change_usd));
   if (r.change_prepaid > 0) row('Change to prepaid (USD)', fmtMoney(r.change_prepaid));
   if (r.topups && r.topups.length) {
     hr();

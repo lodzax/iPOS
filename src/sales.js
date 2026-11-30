@@ -20,6 +20,7 @@ function loadSale(id) {
   s.invoice = db.prepare('SELECT * FROM fiscal_invoices WHERE sale_id = ?').get(id) || null;
   s.settings = getSettings();
   s.rates = cur.saleRates(s);
+  s.currency = s.currency || 'USD';
   s.currencies = Object.fromEntries(cur.list().map((c) => [c.code, c.symbol]));
   s.vat = {};
   for (const i of s.items) {
@@ -121,10 +122,21 @@ function createSale(body, user) {
     const prepaidUsd = round2(pays.filter((p) => p.prepaid).reduce((a, p) => a + p.amount_usd, 0));
     if (prepaidUsd > 0 && !customerId) throw new HttpError(400, 'Choose the customer whose prepaid account is being used');
 
+    // the sale's display currency: the currency everything was paid in (a single foreign currency), otherwise USD.
+    // Cash change is handed back in that currency, so the drawer and the receipt agree.
+    const payCurrencies = new Set(pays.map((p) => p.currency));
+    const saleCurrency = payCurrencies.size === 1 ? [...payCurrencies][0] : 'USD';
+    const cashChangeUsd = toPrepaid ? 0 : change;
+    let changeAmount = cashChangeUsd;
+    if (saleCurrency !== 'USD' && cashChangeUsd > 0) {
+      const paidIn = round2(pays.reduce((a, p) => a + p.tendered, 0));
+      changeAmount = round2(Math.max(paidIn - round2(total * rates[saleCurrency]), 0));
+    }
+
     const number = nextNumber('sale', 'S-');
     const saleId = db.prepare(
-      'INSERT INTO sales(number,customer_id,user_id,session_id,subtotal,discount,total,tax,zar_rate,change_usd,rates,change_prepaid) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)'
-    ).run(number, customerId, user.id, session.id, subtotal, discount, total, tax, rates.ZAR || 0, change, JSON.stringify(rates), toPrepaid ? change : 0).lastInsertRowid;
+      'INSERT INTO sales(number,customer_id,user_id,session_id,subtotal,discount,total,tax,zar_rate,change_usd,rates,change_prepaid,currency,change_amount) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+    ).run(number, customerId, user.id, session.id, subtotal, discount, total, tax, rates.ZAR || 0, change, JSON.stringify(rates), toPrepaid ? change : 0, saleCurrency, changeAmount).lastInsertRowid;
 
     verify.assign(saleId);
     const insItem = db.prepare('INSERT INTO sale_items(sale_id,product_id,sku,name,qty,price,cost,tax_rate,discount,total,tax) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
@@ -136,7 +148,7 @@ function createSale(body, user) {
     for (const p of pays) insPay.run(saleId, p.method, p.currency, p.tendered, p.rate, p.amount_usd, p.reference, p.phone);
     if (prepaidUsd > 0) prepaid.spend(customerId, prepaidUsd, saleId, session.id, user.id);
     if (toPrepaid) prepaid.creditChange(customerId, change, saleId, session.id, user.id, number);
-    return { id: Number(saleId), number, total, change_usd: change, change_prepaid: toPrepaid ? change : 0, prepaid_balance: customerId && prepaid.account(customerId) ? prepaid.balance(customerId) : null };
+    return { id: Number(saleId), number, total, change_usd: change, change_prepaid: toPrepaid ? change : 0, currency: saleCurrency, rate: rates[saleCurrency], change_amount: changeAmount, prepaid_balance: customerId && prepaid.account(customerId) ? prepaid.balance(customerId) : null };
   })();
 }
 

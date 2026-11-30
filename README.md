@@ -19,7 +19,7 @@ Optional demo data (products, customers, suppliers, two weeks of sales and demo 
 
 ```bash
 npm run seed         # only on an empty database; change the passwords afterwards
-npm test             # 83 end-to-end API checks on a throw-away database
+npm test             # 84 end-to-end API checks on a throw-away database
 ```
 
 | Variable | Default | Purpose |
@@ -91,3 +91,9 @@ When a sale leaves change due, the Payment screen offers to **transfer the chang
 - Anything printed from **Sales History** (the receipt button, the sale detail window, customer sales, the dashboard's recent sales) is a **reprint** with a large **COPY** watermark and a "*** COPY ***" heading, in both the print view and the PDF. The receipt printed at the POS right after a sale is the original and has no watermark.
 - **Verify Receipt** (Sales menu, permission `receipts.verify`, given to managers and cashiers): the cashier types the code printed on the receipt and gets the full receipt — header, items, payments, totals, change, the customer, and, if the sale was paid from a prepaid account, the customer account's name. A voided sale shows a VOIDED banner (who, when, why) and its items struck through. The system voids whole sales, not single items, so a voided receipt shows all of its items as voided. This works without internet; the QR code needs a web address the phone can reach, the typed code does not.
 - Each sale's code is now stored when the sale is made (older sales were stamped at upgrade), so it never changes if the business TIN is edited later.
+
+## Paying and receipts in a chosen currency
+
+- On the POS **Payment** screen, *Amount due*, *Paid* and *Remaining* are shown in the currency of the payment method you have selected (with the USD value alongside); *Change due* is shown in the currency the sale is being paid in.
+- If every payment is in one currency (say BWP), that is the sale's currency: the **receipt** shows item prices, subtotal, discount, VAT, **TOTAL**, and **Change** in that currency, plus the USD total and the exchange rate recorded for the sale. A sale paid in several currencies, by mobile money or from a prepaid account is shown in USD.
+- Cash change is handed back in the sale's currency, so the **Z report's cash drawer** takes it out of that currency's expected cash (and lists "Change given" per currency). Sales and reports are still stored and totalled in USD, and the fiscal tax invoice stays in USD.

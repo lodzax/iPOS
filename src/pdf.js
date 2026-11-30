@@ -6,6 +6,16 @@ const { methodLabel } = require('./currency');
 const METHOD_LABELS = new Proxy({}, { get: (_, k) => methodLabel(String(k)) });   // cash_<code> works for any currency
 /** A sale's amount in each non-USD currency at the rates recorded when it was made. */
 const sym = (s, code) => (s.currencies && s.currencies[code]) || code;
+/** How a sale is shown on its receipt: in the currency it was paid in (USD unless every payment was in one other currency), at the rate recorded for the sale. */
+function rview(s) {
+  const code = s.currency || 'USD';
+  const rate = code === 'USD' ? 1 : ((s.rates || {})[code] || 1);
+  const symbol = sym(s, code);
+  const conv = (x) => round2(x * rate);
+  const fm = (x) => fmtMoney(conv(x));
+  const cash = s.change_amount !== null && s.change_amount !== undefined ? s.change_amount : conv(s.change_usd - (s.change_prepaid || 0));
+  return { code, rate, symbol, conv, fm, foreign: code !== 'USD', cashChange: cash, prepaidChange: conv(s.change_prepaid || 0) };
+}
 const equivalents = (s) => Object.entries(s.rates || {}).filter(([code]) => code !== 'USD').map(([code, r]) => ({ code, rate: r, symbol: sym(s, code), amount: s.total * r }));
 const INK = '#1f2933';
 const MUTED = '#6b7280';
@@ -118,6 +128,7 @@ function drawReceipt(doc, s) {
   const m = 10;
   const w = RW - m * 2;
   const st = s.settings;
+  const rv = rview(s);
   const line = () => { doc.moveDown(0.2); doc.save().moveTo(m, doc.y).lineTo(RW - m, doc.y).dash(2, { space: 2 }).lineWidth(0.5).strokeColor('#000').stroke().restore(); doc.moveDown(0.4); };
   const row = (a, b, opts = {}) => {
     doc.font(opts.bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(opts.size || 8);
@@ -140,22 +151,23 @@ function drawReceipt(doc, s) {
   line();
   for (const i of s.items) {
     doc.font('Helvetica').fontSize(8).text(i.name, m, doc.y, { width: w });
-    row(`  ${num(i.qty)} x ${fmtMoney(i.price)}${i.tax_rate > 0 ? '  [A]' : '  [B]'}`, fmtMoney(i.total + i.discount));
+    row(`  ${num(i.qty)} x ${rv.fm(i.price)}${i.tax_rate > 0 ? '  [A]' : '  [B]'}`, rv.fm(i.total + i.discount));
   }
   line();
-  row('Subtotal', fmtMoney(s.subtotal));
-  if (s.discount > 0) row('Discount', `-${fmtMoney(s.discount)}`);
-  row('TOTAL (USD)', fmtMoney(s.total), { bold: true, size: 10 });
-  for (const e of equivalents(s)) row(`Total (${e.code} @ ${num(e.rate)})`, `${e.symbol} ${fmtMoney(e.amount)}`);
+  row('Subtotal', rv.fm(s.subtotal));
+  if (s.discount > 0) row('Discount', `-${rv.fm(s.discount)}`);
+  row(`TOTAL (${rv.code})`, `${rv.symbol} ${rv.fm(s.total)}`, { bold: true, size: 10 });
+  if (rv.foreign) { row('Total (USD)', `$ ${fmtMoney(s.total)}`); row('Exchange rate', `1 USD = ${num(rv.rate)} ${rv.code}`); }
+  else for (const e of equivalents(s)) row(`Total (${e.code} @ ${num(e.rate)})`, `${e.symbol} ${fmtMoney(e.amount)}`);
   line();
   for (const p of s.payments) {
     row(METHOD_LABELS[p.method] + (p.reference ? ` (${p.reference})` : ''), sym(s, p.currency) + ' ' + fmtMoney(p.tendered));
   }
-  if (s.change_usd - (s.change_prepaid || 0) > 0.004) row('Change (USD)', fmtMoney(s.change_usd - s.change_prepaid), { bold: true });
-  if (s.change_prepaid > 0) row('Change to prepaid acct', fmtMoney(s.change_prepaid), { bold: true });
+  if (rv.cashChange > 0.004) row(`Change (${rv.code})`, `${rv.symbol} ${fmtMoney(rv.cashChange)}`, { bold: true });
+  if (s.change_prepaid > 0) row('Change to prepaid acct', `${rv.symbol} ${fmtMoney(rv.prepaidChange)}${rv.foreign ? ` ($${fmtMoney(s.change_prepaid)})` : ''}`, { bold: true });
   line();
   doc.font('Helvetica').fontSize(7.5).text('Prices include VAT.  [A] = standard rated, [B] = zero rated/exempt', m, doc.y, { width: w, align: 'center' });
-  for (const [rate, v] of Object.entries(s.vat)) row(`VAT ${rate}% included`, fmtMoney(v.tax));
+  for (const [rate, v] of Object.entries(s.vat)) row(`VAT ${rate}% included`, rv.fm(v.tax));
   if (s.verify) {
     line();
     doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#000').text('Scan to verify this receipt', m, doc.y, { width: w, align: 'center' });
@@ -346,4 +358,4 @@ function purchaseOrderPdf(res, po, settings) {
   sendPdf(res, `${po.number}.pdf`, doc);
 }
 
-module.exports = { sendPdf, RW, tableReport, receiptPdf, invoicePdf, purchaseOrderPdf, qrPayload, METHOD_LABELS, equivalents, sym, fmtCell };
+module.exports = { sendPdf, RW, tableReport, receiptPdf, invoicePdf, purchaseOrderPdf, qrPayload, METHOD_LABELS, equivalents, sym, fmtCell, rview };

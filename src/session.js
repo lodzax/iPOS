@@ -68,15 +68,19 @@ function computeReport(id, kind) {
   const tend = (m) => (payments.find((p) => p.method === m) || {}).tendered || 0;
   const topups = db.prepare(`SELECT method, currency, COUNT(*) AS count, ROUND(SUM(tendered),2) AS tendered, ROUND(SUM(amount_usd),2) AS usd
                              FROM prepaid_txns WHERE session_id = ? AND type = 'topup' GROUP BY method ORDER BY method`).all(id);
+  // cash change handed back, by currency (sales from before change was currency-specific gave it in USD)
+  const changeBy = {};
+  for (const r of db.prepare(`SELECT COALESCE(currency,'USD') AS code, COALESCE(SUM(COALESCE(change_amount, change_usd - change_prepaid)),0) AS amt
+                              FROM sales WHERE session_id = ? AND status = 'completed' GROUP BY COALESCE(currency,'USD')`).all(id)) changeBy[r.code] = round2(r.amt);
   const topCash = (m) => (topups.find((p) => p.method === m) || {}).tendered || 0;   // cash taken for prepaid top-ups is in the drawer too
   // cash drawer, per currency: float + cash taken − change handed out (change is always given in USD)
   const fl = floatOf(s), cn = countedOf(s);
-  const codes = [...new Set([...cur.list(true).map((c) => c.code), ...Object.keys(fl), ...payments.filter((p) => /^cash_/.test(p.method)).map((p) => p.currency), ...topups.filter((p) => /^cash_/.test(p.method)).map((p) => p.currency)])];
+  const codes = [...new Set([...cur.list(true).map((c) => c.code), ...Object.keys(fl), ...payments.filter((p) => /^cash_/.test(p.method)).map((p) => p.currency), ...topups.filter((p) => /^cash_/.test(p.method)).map((p) => p.currency), ...Object.keys(changeBy).filter((k) => changeBy[k] > 0)])];
   const rates = Object.fromEntries(cur.list().map((c) => [c.code, c.rate]));
   const by = codes.map((code) => {
     const c = cur.get(code) || {};
     const float = fl[code] || 0;
-    const expected = round2(float + tend('cash_' + code.toLowerCase()) + topCash('cash_' + code.toLowerCase()) - (code === 'USD' ? t.change_usd : 0));
+    const expected = round2(float + tend('cash_' + code.toLowerCase()) + topCash('cash_' + code.toLowerCase()) - (changeBy[code] || 0));
     const counted = cn ? (cn[code] === undefined ? null : cn[code]) : null;
     return { code, symbol: c.symbol || code, float, expected, counted, variance: counted === null ? null : round2(counted - expected) };
   });
@@ -90,7 +94,7 @@ function computeReport(id, kind) {
     subtotal: round2(t.subtotal), discount: round2(t.discount), total: round2(t.total), tax: round2(t.tax), net: round2(t.total - t.tax), change_usd: round2(t.change_usd), change_prepaid: round2(t.change_prepaid),
     vat, payments, topups, topup_usd: round2(topups.reduce((a, p) => a + p.usd, 0)),
     cash: {
-      by_currency: by,
+      by_currency: by, change_by_currency: Object.entries(changeBy).filter(([, v]) => v > 0).map(([code, amount]) => ({ code, amount })),
       // kept for the Z-report list and older consumers
       expected_usd: get('USD', 'expected') || 0, expected_zar: get('ZAR', 'expected') || 0,
       counted_usd: counted ? get('USD', 'counted') : null, counted_zar: counted ? (get('ZAR', 'counted') ?? null) : null,

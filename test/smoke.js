@@ -173,7 +173,11 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   await ok('PUT', '/api/currencies/BWP', { rate: 14 });   // a later rate change must not touch the recorded sale
   const bwpFull = await ok('GET', `/api/sales/${bwpSale.id}`);
   assert.strictEqual(bwpFull.payments[0].currency, 'BWP'); assert.strictEqual(bwpFull.payments[0].rate, 13.5); assert.strictEqual(bwpFull.rates.BWP, 13.5); assert.strictEqual(bwpFull.rates.ZMW, 27);
-  const rc = (await call('GET', `/api/sales/${bwpSale.id}/receipt.html`)).data; assert.ok(rc.includes('BWP @ 13.5') && rc.includes('ZMW @ 27') && rc.includes('Cash (BWP)'));
+  const rc = (await call('GET', `/api/sales/${bwpSale.id}/receipt.html`)).data; assert.ok(rc.includes('TOTAL (BWP)') && rc.includes('P 135.00') && rc.includes('Change (BWP)') && rc.includes('P 5.00') && rc.includes('Total (USD)') && rc.includes('1 USD = 13.5 BWP') && rc.includes('Cash (BWP)') && !rc.includes('TOTAL (USD)'));   // priced, totalled and changed in the currency paid, at the sale's recorded rate
+  assert.strictEqual(bwpSale.currency, 'BWP'); assert.strictEqual(bwpSale.change_amount, 5);
+  const liveB = (await ok('GET', '/api/session/current')).live.cash.by_currency; assert.strictEqual(liveB.find((c) => c.code === 'BWP').expected, 135);   // 140 taken, P5 change handed back from the BWP drawer
+  const mixed = await ok('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_usd', amount: 4 }, { method: 'cash_bwp', amount: 84 }] });   // $4 + P84 (= $6 at 14) pays $10 exactly
+  assert.strictEqual(mixed.currency, 'USD'); assert.ok((await call('GET', `/api/sales/${mixed.id}/receipt.html`)).data.includes('TOTAL (USD)')); step('a sale paid in several currencies is shown in USD');
   step('BWP cash sale; rates are snapshotted per sale');
   await ok('PUT', '/api/currencies/ZMW', { active: 0 });
   await fail('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_zmw', amount: 1000 }] }, 400);
