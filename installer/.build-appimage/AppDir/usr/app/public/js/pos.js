@@ -267,7 +267,7 @@ async function posScreen(view, sess) {
 
       const body = document.createElement('div');
       body.innerHTML = `
-        <div class="pay-summary"><div class="row"><span>Amount due</span><span class="big">${fmt.money(due)}</span></div>${curActive().filter((c) => c.code !== 'USD').map((c) => `<div class="row muted"><span>${esc(c.code)} equivalent @ ${fmt.num(c.rate)}</span><b>${fmt.cur(due * c.rate, c.code)}</b></div>`).join('')}</div>
+        <div class="pay-summary"><div class="row"><span>Amount due</span><span class="big" id="dueAmt">${fmt.money(due)}</span></div><div class="row muted small" id="dueUsd"></div>${curActive().filter((c) => c.code !== 'USD').map((c) => `<div class="row muted"><span>${esc(c.code)} equivalent @ ${fmt.num(c.rate)}</span><b>${fmt.cur(due * c.rate, c.code)}</b></div>`).join('')}</div>
         <div class="pay-methods" id="pm"></div>
         <form id="pf"><div class="form-grid">
           <label><span id="amtLbl">Amount tendered (USD)</span><input id="amt" type="number" step="0.01" min="0.01" inputmode="decimal" autocomplete="off"></label>
@@ -291,6 +291,7 @@ async function posScreen(view, sess) {
 
       const setMethod = (k) => {
         method = k; const mm = methodOf(k);
+        drawSummary();
         $$('#pm button', body).forEach((b) => b.classList.toggle('on', b.dataset.m === k));
         $b('#amtLbl').textContent = mm.prepaid ? 'Amount to take from prepaid balance (USD)' : `Amount tendered (${mm.currency})`;
         $b('#mobFields').classList.toggle('hidden', !mm.mobile); $b('#mobFields').style.display = mm.mobile ? 'contents' : 'none';
@@ -306,13 +307,29 @@ async function posScreen(view, sess) {
       $b('#pm').addEventListener('click', (e) => { const b = e.target.closest('[data-m]'); if (b) { err(''); setMethod(b.dataset.m); } });
       $b('#quick').addEventListener('click', (e) => { const b = e.target.closest('[data-fill]'); if (b) { $b('#amt').value = b.dataset.fill; $b('#amt').focus(); } });
 
+      // Amounts are shown in the currency of the payment method being used (USD value alongside); change in the currency the sale is being paid in.
+      const ccy = () => methodOf(method).currency;
+      const inCur = (usd, code, up) => (code === 'USD' ? usd : (up ? Math.ceil(usd * rateOf(code) * 100 - 1e-6) / 100 : round2(usd * rateOf(code))));
+      const show = (usd, code, up) => fmt.cur(inCur(usd, code, up), code);
+      const saleCur = () => { const set = new Set(pays.map((p) => p.currency)); return set.size === 1 ? [...set][0] : pays.length ? 'USD' : ccy(); };
+      const changeShown = () => {   // matches what the server records: cash change in the single currency paid, else USD
+        const code = saleCur(), ch = changeUsd();
+        if (code === 'USD' || ch <= 0.005) return { code: 'USD', amount: ch };
+        return { code, amount: Math.max(round2(pays.reduce((a, p) => a + p.amount, 0) - round2(due * rateOf(code))), 0) };
+      };
+      function drawSummary() {
+        const cc = ccy(), rem = remaining(), ch = changeUsd(), cs = changeShown();
+        $b('#dueAmt').textContent = show(due, cc);
+        $b('#dueUsd').textContent = cc !== 'USD' ? `= ${fmt.money(due)} USD  ·  1 USD = ${fmt.num(rateOf(cc))} ${cc}` : '';
+        $b('#psum').innerHTML = `${ppOn ? `<div class="row muted"><span>${esc(S.customer.name)} — prepaid balance left</span><b>${fmt.money(ppLeft())}</b></div>` : ''}<div class="row"><span>Paid</span><b>${pays.length && pays.every((p) => p.currency === cc) ? fmt.cur(round2(pays.reduce((a, p) => a + p.amount, 0)), cc) : show(paidUsd(), cc)}</b></div>
+          <div class="row ${rem > 0 ? '' : 'muted'}"><span>Remaining</span><b class="${rem > 0 ? 'big' : ''}">${show(rem, cc, true)}${cc !== 'USD' ? ` <span class="muted small">(${fmt.money(rem)})</span>` : ''}</b></div>
+          ${ch > 0 ? `<div class="row"><span>Change due (${cs.code})</span><b class="big" style="color:var(--ok)">${fmt.cur(cs.amount, cs.code)}${cs.code !== 'USD' ? ` <span class="muted small">(${fmt.money(ch)})</span>` : ''}</b></div>` : ''}`;
+      }
       const refresh = () => {
         $b('#plist').innerHTML = pays.map((p, i) => `<div class="list-row"><span>${esc(methodOf(p.method).label)}${p.reference ? ` <span class="muted small">${esc(p.reference)}</span>` : ''}</span>
           <span><b>${fmt.cur(p.amount, p.currency)}</b>${p.currency !== 'USD' ? ` <span class="muted small">(${fmt.money(p.usd)})</span>` : ''} <button class="btn small ghost danger" data-rm="${i}">✕</button></span></div>`).join('');
-        const rem = remaining(), ch = changeUsd();
-        $b('#psum').innerHTML = `${ppOn ? `<div class="row muted"><span>${esc(S.customer.name)} — prepaid balance left</span><b>${fmt.money(ppLeft())}</b></div>` : ''}<div class="row"><span>Paid</span><b>${fmt.money(paidUsd())}</b></div>
-          <div class="row ${rem > 0 ? '' : 'muted'}"><span>Remaining</span><b class="${rem > 0 ? 'big' : ''}">${fmt.money(rem)} <span class="muted small">${curActive().filter((c) => c.code !== 'USD').map((c) => `/ ${fmt.cur(rem * c.rate, c.code)}`).join(' ')}</span></b></div>
-          ${ch > 0 ? `<div class="row"><span>Change due (USD)</span><b class="big" style="color:var(--ok)">${fmt.money(ch)}</b></div>` : ''}`;
+        const rem = remaining();
+        drawSummary();
         doneBtn.disabled = !(rem <= 0.005 && pays.length);
         drawChange();
         setMethod(method);
@@ -323,7 +340,7 @@ async function posScreen(view, sess) {
         const box = $b('#chg'), ch = changeUsd();
         if (ch <= 0.005 || !has('prepaid.topup')) { toPrepaid = false; box.innerHTML = ''; return; }
         if (ppOn) {
-          box.innerHTML = `<label class="check prepaid-change"><input type="checkbox" id="toPre" ${toPrepaid ? 'checked' : ''}> <span>Transfer the <b>${fmt.money(ch)}</b> change to <b>${esc(S.customer.name)}</b>'s prepaid account <span class="muted small">(balance ${fmt.money(pp.balance)} → ${fmt.money(round2(pp.balance + ch))})</span></span></label>`;
+          box.innerHTML = `<label class="check prepaid-change"><input type="checkbox" id="toPre" ${toPrepaid ? 'checked' : ''}> <span>Transfer the <b>${fmt.cur(changeShown().amount, changeShown().code)}</b>${changeShown().code !== 'USD' ? ` (${fmt.money(ch)})` : ''} change to <b>${esc(S.customer.name)}</b>'s prepaid account <span class="muted small">(balance ${fmt.money(pp.balance)} → ${fmt.money(round2(pp.balance + ch))})</span></span></label>`;
         } else if (S.customer) {
           box.innerHTML = `<div class="prepaid-change"><span>${esc(S.customer.name)} has no prepaid account.</span> <button type="button" class="btn small" id="openAcct">Open prepaid account &amp; transfer change</button></div>`;
         } else {
@@ -394,11 +411,13 @@ async function posScreen(view, sess) {
     }
 
     function saleComplete(res) {
+      const cc = res.currency || 'USD', foreign = cc !== 'USD';
+      const totalIn = foreign ? round2(res.total * res.rate) : res.total;
       const cashChange = round2(res.change_usd - (res.change_prepaid || 0));
       const body = document.createElement('div');
-      body.innerHTML = `<div class="change-box"><div>Sale ${esc(res.number)} complete</div><div class="big">${fmt.money(res.total)}</div></div>
+      body.innerHTML = `<div class="change-box"><div>Sale ${esc(res.number)} complete</div><div class="big">${fmt.cur(totalIn, cc)}</div>${foreign ? `<div class="muted small">${fmt.money(res.total)} USD @ 1 USD = ${fmt.num(res.rate)} ${esc(cc)}</div>` : ''}</div>
         ${res.change_prepaid > 0 ? `<div class="pay-summary"><div class="row"><span>Change credited to prepaid account</span><span class="big">${fmt.money(res.change_prepaid)}</span></div><div class="row muted"><span>${esc(S.customer ? S.customer.name : '')} — new balance</span><b>${fmt.money(res.prepaid_balance)}</b></div></div>` : ''}
-        ${res.change_usd - (res.change_prepaid || 0) > 0.004 ? `<div class="pay-summary"><div class="row"><span>Change to give (USD)</span><span class="big">${fmt.money(cashChange)}</span></div>${curActive().filter((c) => c.code !== 'USD').map((c) => `<div class="row muted"><span>${esc(c.code)} equivalent</span><b>${fmt.cur(cashChange * c.rate, c.code)}</b></div>`).join('')}</div>` : ''}
+        ${cashChange > 0.004 ? `<div class="pay-summary"><div class="row"><span>Change to give (${esc(cc)})</span><span class="big">${fmt.cur(res.change_amount, cc)}</span></div>${foreign ? `<div class="row muted"><span>USD value</span><b>${fmt.money(cashChange)}</b></div>` : ''}</div>` : ''}
         <div class="grid halves" style="margin-top:14px">
           <button class="btn lg" data-p="r">🖨 Print receipt</button>${has('sales.invoice') ? '<button class="btn lg" data-p="i">Fiscal tax invoice</button>' : '<span></span>'}
           <button class="btn" data-p="rp">Receipt PDF</button><button class="btn" data-p="v">View sale</button></div>`;

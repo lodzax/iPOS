@@ -2,7 +2,7 @@
 const QRCode = require('qrcode');
 const verify = require('./verify');
 const { esc, fmtMoney } = require('./util');
-const { METHOD_LABELS, qrPayload, equivalents, sym } = require('./pdf');
+const { METHOD_LABELS, qrPayload, equivalents, sym, rview } = require('./pdf');
 
 const n3 = (n) => String(Number(Number(n).toFixed(3)));
 
@@ -15,13 +15,14 @@ function page({ title, body, css, autoPrint }) {
 
 async function receiptHtml(s, autoPrint, origin, copy) {
   const st = s.settings;
+  const rv = rview(s);
   const v = verify.forSale(s, origin);
   const qr = await QRCode.toString(v.url, { type: 'svg', margin: 0, width: 96, errorCorrectionLevel: 'M' });
   const rows = s.items.map((i) => `
     <div class="item"><div>${esc(i.name)}</div>
-    <div class="r"><span>${n3(i.qty)} x ${fmtMoney(i.price)} ${i.tax_rate > 0 ? '[A]' : '[B]'}</span><span>${fmtMoney(i.total + i.discount)}</span></div></div>`).join('');
+    <div class="r"><span>${n3(i.qty)} x ${rv.fm(i.price)} ${i.tax_rate > 0 ? '[A]' : '[B]'}</span><span>${rv.fm(i.total + i.discount)}</span></div></div>`).join('');
   const pays = s.payments.map((p) => `<div class="r"><span>${esc(METHOD_LABELS[p.method])}${p.reference ? ` (${esc(p.reference)})` : ''}</span><span>${esc(sym(s, p.currency))} ${fmtMoney(p.tendered)}</span></div>`).join('');
-  const vat = Object.entries(s.vat).map(([rate, v]) => `<div class="r"><span>VAT ${esc(rate)}% included</span><span>${fmtMoney(v.tax)}</span></div>`).join('');
+  const vat = Object.entries(s.vat).map(([rate, v]) => `<div class="r"><span>VAT ${esc(rate)}% included</span><span>${rv.fm(v.tax)}</span></div>`).join('');
   const wmCount = Math.max(2, Math.ceil((s.items.length * 2 + s.payments.length + 26) / 14));
   const body = `<div class="receipt">${copy ? `<div class="wm" aria-hidden="true">${'<span>COPY</span>'.repeat(wmCount)}</div>` : ''}
     <h1>${esc(st.business_name)}</h1>
@@ -33,13 +34,13 @@ async function receiptHtml(s, autoPrint, origin, copy) {
     <div class="r"><span>Cashier</span><span>${esc(s.cashier)}</span></div>
     ${s.customer_name ? `<div class="r"><span>Customer</span><span>${esc(s.customer_name)}</span></div>` : ''}
     <hr>${rows}<hr>
-    <div class="r"><span>Subtotal</span><span>${fmtMoney(s.subtotal)}</span></div>
-    ${s.discount > 0 ? `<div class="r"><span>Discount</span><span>-${fmtMoney(s.discount)}</span></div>` : ''}
-    <div class="r big"><span>TOTAL (USD)</span><span>${fmtMoney(s.total)}</span></div>
-    ${equivalents(s).map((e) => `<div class="r"><span>Total (${esc(e.code)} @ ${n3(e.rate)})</span><span>${esc(e.symbol)} ${fmtMoney(e.amount)}</span></div>`).join('')}
+    <div class="r"><span>Subtotal</span><span>${rv.fm(s.subtotal)}</span></div>
+    ${s.discount > 0 ? `<div class="r"><span>Discount</span><span>-${rv.fm(s.discount)}</span></div>` : ''}
+    <div class="r big"><span>TOTAL (${esc(rv.code)})</span><span>${esc(rv.symbol)} ${rv.fm(s.total)}</span></div>
+    ${rv.foreign ? `<div class="r"><span>Total (USD)</span><span>$ ${fmtMoney(s.total)}</span></div><div class="r"><span>Exchange rate</span><span>1 USD = ${n3(rv.rate)} ${esc(rv.code)}</span></div>` : equivalents(s).map((e) => `<div class="r"><span>Total (${esc(e.code)} @ ${n3(e.rate)})</span><span>${esc(e.symbol)} ${fmtMoney(e.amount)}</span></div>`).join('')}
     <hr>${pays}
-    ${s.change_usd - (s.change_prepaid || 0) > 0.004 ? `<div class="r b"><span>Change (USD)</span><span>${fmtMoney(s.change_usd - s.change_prepaid)}</span></div>` : ''}
-    ${s.change_prepaid > 0 ? `<div class="r b"><span>Change to prepaid acct</span><span>${fmtMoney(s.change_prepaid)}</span></div>` : ''}
+    ${rv.cashChange > 0.004 ? `<div class="r b"><span>Change (${esc(rv.code)})</span><span>${esc(rv.symbol)} ${fmtMoney(rv.cashChange)}</span></div>` : ''}
+    ${s.change_prepaid > 0 ? `<div class="r b"><span>Change to prepaid acct</span><span>${esc(rv.symbol)} ${fmtMoney(rv.prepaidChange)}${rv.foreign ? ` ($${fmtMoney(s.change_prepaid)})` : ''}</span></div>` : ''}
     <hr><div class="c small">Prices include VAT. [A] standard rated, [B] zero rated/exempt</div>${vat}
     <hr><div class="c small b">Scan to verify this receipt</div><div class="qrbox">${qr}</div><div class="c small">Code: <b>${esc(v.code)}</b></div>
     <p class="c i">${esc(st.receipt_footer)}</p>
