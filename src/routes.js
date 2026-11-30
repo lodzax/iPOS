@@ -209,8 +209,19 @@ function guardSaleAccess(sid, user) {
   if (s.user_id !== user.id && !can(user, 'sales.view_all')) throw new HttpError(403, 'You can only access your own sales');
 }
 const html = (res, body) => { res.type('html').send(body); };
-api.get('/sales/:id/receipt.html', asyncH(async (req, res) => { guardSaleAccess(id(req), req.user); html(res, await render.receiptHtml(loadSale(id(req)), req.query.print === '1', verify.origin(req))); }));
-api.get('/sales/:id/receipt.pdf', asyncH(async (req, res) => { guardSaleAccess(id(req), req.user); await pdf.receiptPdf(res, loadSale(id(req)), verify.origin(req)); }));
+// ?copy=1 prints a reprint of an existing receipt with a COPY watermark (used for everything printed from Sales History)
+api.get('/sales/:id/receipt.html', asyncH(async (req, res) => { guardSaleAccess(id(req), req.user); html(res, await render.receiptHtml(loadSale(id(req)), req.query.print === '1', verify.origin(req), req.query.copy === '1')); }));
+api.get('/sales/:id/receipt.pdf', asyncH(async (req, res) => { guardSaleAccess(id(req), req.user); await pdf.receiptPdf(res, loadSale(id(req)), verify.origin(req), req.query.copy === '1'); }));
+
+// cashier enters the code printed on a receipt; works without internet (the QR needs a reachable web address, this does not)
+const lookupLimiter = require('express-rate-limit')({ windowMs: 60 * 1000, limit: 40, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many lookups. Try again in a minute.' } });
+api.get('/receipt-verification', lookupLimiter, P('receipts.verify'), (req, res) => {
+  const sid = verify.findByCode(req.query.code);
+  if (!sid) throw new HttpError(404, verify.normalise(req.query.code) ? 'No receipt matches that code. It may be forged or mistyped.' : 'Enter the 12-character code printed on the receipt (like 3UGK-G3QD-EKJ5).');
+  const s = loadSale(sid);
+  delete s.settings;
+  res.json({ ...s, verified: true });
+});
 api.get('/sales/:id/invoice.html', asyncH(async (req, res) => {
   guardSaleAccess(id(req), req.user);
   const s = loadSale(id(req));

@@ -250,8 +250,10 @@ if (!db.prepare("SELECT sql FROM sqlite_master WHERE name = 'prepaid_txns'").get
       CREATE INDEX IF NOT EXISTS idx_prepaid_session ON prepaid_txns(session_id);`);
   })();
 }
-for (const [tbl, col, ddl] of [['sales', 'change_prepaid', 'REAL NOT NULL DEFAULT 0'], ['customers', 'national_id', 'TEXT']])
+for (const [tbl, col, ddl] of [['sales', 'change_prepaid', 'REAL NOT NULL DEFAULT 0'], ['customers', 'national_id', 'TEXT'], ['sales', 'verify_code', 'TEXT']])
   if (!db.prepare(`PRAGMA table_info(${tbl})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${tbl} ADD COLUMN ${col} ${ddl}`);
+
+db.exec('CREATE INDEX IF NOT EXISTS idx_sales_verify_code ON sales(verify_code)');
 
 // users.role used to allow only admin/manager/cashier; rebuild the table (same data) so the Stock Controller role fits.
 if (!db.prepare("SELECT sql FROM sqlite_master WHERE name = 'users'").get().sql.includes('stock_controller')) {

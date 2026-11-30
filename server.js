@@ -58,6 +58,7 @@ app.use((err, req, res, next) => {
 });
 
 require('./src/perms').seed();
+require('./src/verify').backfill();
 ensureAdmin();
 const { expireSessions } = require('./src/session');
 expireSessions();

@@ -412,7 +412,7 @@ async function posScreen(view, sess) {
         if (k === 'r') openDoc(`/sales/${res.id}/receipt.html?print=1`);
         if (k === 'rp') openDoc(`/sales/${res.id}/receipt.pdf`);
         if (k === 'i') invoiceFlow(res.id);
-        if (k === 'v') showSale(res.id);
+        if (k === 'v') showSale(res.id, null, { original: true });
       });
       // resetting after the modal closes by any route (Esc / backdrop) keeps the cart from being resold
       const obs = new MutationObserver(() => { if (!m.el.isConnected) { obs.disconnect(); if (S.cart.length) done(); } });

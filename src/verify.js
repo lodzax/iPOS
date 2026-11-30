@@ -23,18 +23,40 @@ function origin(req) {
   return configured || `${req.protocol}://${req.get('host')}`;
 }
 
+/** Stamp a new sale with its code. The code is stored so it never changes (even if the business TIN is edited later) and can be searched. */
+function assign(saleId) {
+  const s = db.prepare('SELECT number, created_at, total FROM sales WHERE id = ?').get(saleId);
+  db.prepare('UPDATE sales SET verify_code = ? WHERE id = ?').run(code(s, getSettings().business_tin), saleId);
+}
+/** Codes for sales made before codes were stored. */
+function backfill() {
+  const rows = db.prepare('SELECT id FROM sales WHERE verify_code IS NULL').all();
+  if (rows.length) db.transaction(() => rows.forEach((r) => assign(r.id)))();
+}
+/** Turn what a cashier typed (any case, with or without dashes/spaces) into the printed format, or null. */
+function normalise(input) {
+  const t = String(input || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return t.length === 12 ? `${t.slice(0, 4)}-${t.slice(4, 8)}-${t.slice(8, 12)}` : null;
+}
+/** Id of the sale carrying this code, or null. */
+function findByCode(input) {
+  const c = normalise(input);
+  const r = c && db.prepare('SELECT id FROM sales WHERE verify_code = ?').get(c);
+  return r ? r.id : null;
+}
+
 /** { code, url } for a loaded sale. */
 function forSale(sale, base) {
-  const c = code(sale, sale.settings.business_tin);
+  const c = sale.verify_code || code(sale, sale.settings.business_tin);
   return { code: c, url: `${base}/verify/${encodeURIComponent(sale.number)}/${c}` };
 }
 
 /** Check a code. Returns the minimal public facts about the receipt, or null if it does not match (all failures look the same). */
 function check(number, given) {
-  const s = db.prepare('SELECT number, created_at, total, status FROM sales WHERE number = ?').get(String(number || '').slice(0, 30));
+  const s = db.prepare('SELECT number, created_at, total, status, verify_code FROM sales WHERE number = ?').get(String(number || '').slice(0, 30));
   if (!s) return null;
   const st = getSettings();
-  const want = Buffer.from(code(s, st.business_tin));
+  const want = Buffer.from(s.verify_code || code(s, st.business_tin));
   const got = Buffer.from(String(given || '').toUpperCase().slice(0, 40));
   if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) return null;
   return { number: s.number, date: s.created_at, total: s.total, status: s.status, business: st.business_name };
@@ -61,4 +83,4 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:0}dt{color:#6
 </style></head><body><div class="card"><h1>Receipt verification</h1>${body}</div></body></html>`;
 }
 
-module.exports = { code, forSale, check, page, origin };
+module.exports = { code, forSale, check, page, origin, assign, backfill, normalise, findByCode };

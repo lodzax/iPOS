@@ -259,6 +259,21 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   await ok('PUT', '/api/settings', { public_url: '' });
   step('receipt QR + code: stable, public verification page, forgeries and wrong-receipt codes rejected');
 
+  // COPY watermark on reprints, and receipt lookup by code (no internet needed)
+  const orig = (await call('GET', `/api/sales/${bwpSale.id}/receipt.html`)).data, copyH = (await call('GET', `/api/sales/${bwpSale.id}/receipt.html?copy=1`)).data;
+  assert.ok(!orig.includes('class="wm"') && !orig.includes('*** COPY ***')); assert.ok(copyH.includes('class="wm"') && copyH.includes('<span>COPY</span>') && copyH.includes('*** COPY ***'));
+  assert.ok(copyH.match(/Code: <b>([^<]+)<\/b>/)[1] === orig.match(/Code: <b>([^<]+)<\/b>/)[1]);   // a copy carries the same code as the original
+  const cpdf = await call('GET', `/api/sales/${bwpSale.id}/receipt.pdf?copy=1`, null, { raw: true }); assert.strictEqual(Buffer.from(await cpdf.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
+  const lk = async (c) => call('GET', `/api/receipt-verification?code=${encodeURIComponent(c)}`);
+  const code1 = orig.match(/Code: <b>([^<]+)<\/b>/)[1];
+  for (const typed of [code1, code1.toLowerCase(), code1.replace(/-/g, ''), ` ${code1.replace(/-/g, ' ')} `]) { const r = await lk(typed); assert.strictEqual(r.status, 200, typed); assert.strictEqual(r.data.number, bwpSale.number); assert.strictEqual(r.data.verified, true); assert.ok(r.data.items.length >= 1 && r.data.payments.length >= 1); }
+  assert.strictEqual((await lk('AAAA-BBBB-CCCC')).status, 404); assert.strictEqual((await lk('abc')).status, 404); assert.strictEqual((await lk('')).status, 404);
+  const prepaidCode = (await call('GET', `/api/sales/${ps.id}/receipt.html`)).data.match(/Code: <b>([^<]+)<\/b>/)[1];
+  const viaAcct = (await lk(prepaidCode)).data; assert.strictEqual(viaAcct.customer_name, 'Prepaid Pat'); assert.ok(viaAcct.payments.some((p) => p.method === 'prepaid'));
+  const voidedCode = (await call('GET', `/api/sales/${ps2.id}/receipt.html`)).data.match(/Code: <b>([^<]+)<\/b>/)[1];
+  const vd = (await lk(voidedCode)).data; assert.strictEqual(vd.status, 'voided'); assert.strictEqual(vd.void_reason, 'test'); assert.ok(vd.voided_by_name && vd.voided_at && vd.items.length >= 1);
+  step('COPY watermark on reprints (HTML + PDF); receipts found by code incl. voided and prepaid-account details');
+
   // close session -> Z report
   const live = await ok('GET', '/api/session/current');
   assert.ok(live.live.sales >= 3 && live.remaining_sec > 86000 - 120); // 24h window
@@ -372,7 +387,7 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   const scLogin = await login('stock1', 'Stock#12345'); assert.strictEqual(scLogin.role, 'stock_controller');
   assert.ok(scLogin.permissions.includes('purchases.receive') && scLogin.permissions.includes('products.manage') && !scLogin.permissions.includes('pos.sell'));
   await ok('GET', '/api/data/products?limit=1'); await ok('GET', '/api/data/purchases'); await ok('GET', '/api/data/movements');
-  await fail('GET', '/api/session/current', null, 403); await fail('PUT', '/api/settings', { business_name: 'x' }, 403); await fail('GET', '/api/users/' + sc.id, null, 403);
+  await fail('GET', '/api/receipt-verification?code=AAAA-BBBB-CCCC', null, 403); await fail('GET', '/api/session/current', null, 403); await fail('PUT', '/api/settings', { business_name: 'x' }, 403); await fail('GET', '/api/users/' + sc.id, null, 403);
   step('Stock Controller role: stock, purchasing and suppliers yes; POS, settings, users no');
   await login('admin', 'Admin#12345');
   await ok('PUT', '/api/permissions/roles/stock_controller', { permissions: ['products.view'] });

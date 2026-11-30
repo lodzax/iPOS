@@ -44,3 +44,8 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
   .invoice { width: auto; min-height: 0; padding: 0; }
 }
 .receipt .qrbox { display: flex; justify-content: center; margin: 4px 0; } .receipt .qrbox svg { width: 26mm; height: 26mm; }
+
+/* COPY watermark on reprinted receipts: real text (not a background image) so it prints without 'background graphics' */
+.receipt { position: relative; overflow: hidden; }
+.receipt .wm { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-around; align-items: center; pointer-events: none; z-index: 2; }
+.receipt .wm span { font: bold 52px Arial, Helvetica, sans-serif; letter-spacing: 6px; transform: rotate(-28deg); color: rgba(0, 0, 0, .16); -webkit-print-color-adjust: exact; print-color-adjust: exact; white-space: nowrap; }

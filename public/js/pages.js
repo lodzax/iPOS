@@ -66,34 +66,46 @@ function invoiceFlow(saleId) {
   }).catch(fail);
 }
 
-async function showSale(saleId, onChange) {
-  let s;
-  try { s = await api.get('/sales/' + saleId); } catch (e) { return fail(e); }
-  const body = `
+/** Full details of a sale: header, items (struck through if the sale was voided), payments (naming the prepaid customer account), totals. */
+function saleDetailHtml(s) {
+  const voided = s.status === 'voided';
+  const viaAccount = s.payments.some((p) => p.method === 'prepaid');
+  return `
+    ${voided ? `<div class="void-banner"><b>VOIDED</b> — this sale was cancelled${s.voided_at ? ` on ${esc(fmt.dt(s.voided_at))}` : ''}${s.voided_by_name ? ` by ${esc(s.voided_by_name)}` : ''}. All items below were voided and returned to stock.<div>Reason: ${esc(s.void_reason || '—')}</div></div>` : ''}
     <dl class="kv">
       <dt>Sale #</dt><dd><b>${esc(s.number)}</b> <span class="badge ${s.status}">${s.status}</span></dd>
       <dt>Date</dt><dd>${esc(s.created_at)}</dd><dt>Cashier</dt><dd>${esc(s.cashier)}</dd>
       <dt>Customer</dt><dd>${esc(s.customer_name || 'Walk-in')}</dd>
+      ${viaAccount ? `<dt>Customer account</dt><dd><b>${esc(s.customer_name)}</b> <span class="muted small">(paid from prepaid account)</span></dd>` : ''}
+      ${s.change_prepaid > 0 ? `<dt>Change credited to</dt><dd>${esc(s.customer_name)}'s prepaid account</dd>` : ''}
       ${s.invoice ? `<dt>Fiscal invoice</dt><dd><b>${esc(s.invoice.number)}</b> &nbsp;<span class="muted">${esc(s.invoice.verification_code)}</span></dd>` : ''}
-      ${s.status === 'voided' ? `<dt>Void reason</dt><dd>${esc(s.void_reason)}</dd>` : ''}
     </dl>
     <div class="table-wrap" style="margin:14px 0"><table class="dt"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Disc.</th><th class="num">VAT</th><th class="num">Total</th></tr></thead><tbody>
-      ${s.items.map((i) => `<tr><td>${esc(i.name)}<div class="muted small">${esc(i.sku)}</div></td><td class="num">${fmt.num(i.qty)}</td><td class="num">${fmt.money(i.price)}</td><td class="num">${fmt.money(i.discount)}</td><td class="num">${fmt.money(i.tax)}</td><td class="num">${fmt.money(i.total)}</td></tr>`).join('')}
+      ${s.items.map((i) => `<tr class="${voided ? 'voided' : ''}"><td>${esc(i.name)}${voided ? ' <span class="badge voided">voided</span>' : ''}<div class="muted small">${esc(i.sku)}</div></td><td class="num">${fmt.num(i.qty)}</td><td class="num">${fmt.money(i.price)}</td><td class="num">${fmt.money(i.discount)}</td><td class="num">${fmt.money(i.tax)}</td><td class="num">${fmt.money(i.total)}</td></tr>`).join('')}
     </tbody></table></div>
     <div class="grid halves">
-      <div><h3>Payments</h3>${s.payments.map((p) => `<div class="list-row"><span>${esc(methodOf(p.method).label)}${p.reference ? ` <span class="muted small">${esc(p.reference)}</span>` : ''}${p.phone ? ` <span class="muted small">${esc(p.phone)}</span>` : ''}</span><b>${fmt.cur(p.tendered, p.currency)}</b></div>`).join('')}
+      <div><h3>Payments</h3>${s.payments.map((p) => `<div class="list-row"><span>${esc(methodOf(p.method).label)}${p.method === 'prepaid' ? ` <span class="muted small">— ${esc(s.customer_name || '')}</span>` : ''}${p.reference ? ` <span class="muted small">${esc(p.reference)}</span>` : ''}${p.phone ? ` <span class="muted small">${esc(p.phone)}</span>` : ''}</span><b>${fmt.cur(p.tendered, p.currency)}</b></div>`).join('')}
         ${s.change_usd - (s.change_prepaid || 0) > 0.004 ? `<div class="list-row"><span>Change given</span><b>${fmt.money(s.change_usd - s.change_prepaid)}</b></div>` : ''}${s.change_prepaid > 0 ? `<div class="list-row"><span>Change to prepaid account</span><b>${fmt.money(s.change_prepaid)}</b></div>` : ''}</div>
       <div><div class="list-row"><span>Subtotal</span><b>${fmt.money(s.subtotal)}</b></div><div class="list-row"><span>Discount</span><b>-${fmt.money(s.discount)}</b></div>
         <div class="list-row"><span>VAT included</span><b>${fmt.money(s.tax)}</b></div><div class="list-row"><span>Total (USD)</span><b>${fmt.money(s.total)}</b></div>
         ${Object.entries(s.rates || { ZAR: s.zar_rate }).filter(([code]) => code !== 'USD').map(([code, r]) => `<div class="list-row"><span>Total (${esc(code)} @ ${fmt.num(r)})</span><b>${esc((curOf(code) || { symbol: code }).symbol)} ${fmt.plain(s.total * r)}</b></div>`).join('')}</div>
     </div>`;
+}
+
+// opts.original: opened straight after the sale at the POS, so printing gives the original receipt; anywhere else (Sales History, customer
+// sales, dashboard) a printout is a reprint and carries the COPY watermark
+async function showSale(saleId, onChange, opts = {}) {
+  let s;
+  try { s = await api.get('/sales/' + saleId); } catch (e) { return fail(e); }
+  const cp = opts.original ? '' : '&copy=1';
+  const body = saleDetailHtml(s);
   const m = modal({ title: `Sale ${s.number}`, size: 'mid', body, footer: '' });
   m.foot.innerHTML = `<button class="btn" data-r>🖨 Print receipt</button><button class="btn" data-rp>Receipt PDF</button>
     ${s.invoice || has('sales.invoice') ? `<button class="btn" data-i>${s.invoice ? '🖨 Print tax invoice' : 'Issue fiscal tax invoice'}</button>` : ''}${s.invoice ? '<button class="btn" data-ip>Invoice PDF</button>' : ''}
     ${s.status === 'completed' && !s.invoice && has('sales.void') ? '<button class="btn danger" data-v>Void sale</button>' : ''}`;
   const on = (sel, fn) => { const b = $(sel, m.foot); if (b) b.onclick = fn; };
-  on('[data-r]', () => openDoc(`/sales/${saleId}/receipt.html?print=1`));
-  on('[data-rp]', () => openDoc(`/sales/${saleId}/receipt.pdf`));
+  on('[data-r]', () => openDoc(`/sales/${saleId}/receipt.html?print=1${cp}`));
+  on('[data-rp]', () => openDoc(`/sales/${saleId}/receipt.pdf?${cp.slice(1)}`));
   on('[data-i]', () => { if (s.status === 'voided') return toast('Cannot invoice a voided sale', 'error'); invoiceFlow(saleId).then(() => onChange && onChange()); });
   on('[data-ip]', () => openDoc(`/sales/${saleId}/invoice.pdf`));
   on('[data-v]', () => {
@@ -819,7 +831,7 @@ PAGES.sales = {
       actions: (r) => btn('view', 'View') + btn('receipt', '🖨 Receipt') + (r.status === 'completed' && (r.invoice || has('sales.invoice')) ? btn('invoice', r.invoice ? '🖨 Invoice' : 'Invoice') : ''),
       onAction: (act, r) => {
         if (act === 'view') return showSale(r.id, () => t.reload());
-        if (act === 'receipt') return openDoc(`/sales/${r.id}/receipt.html?print=1`);
+        if (act === 'receipt') return openDoc(`/sales/${r.id}/receipt.html?print=1&copy=1`);
         if (act === 'invoice') return invoiceFlow(r.id).then(() => t.reload());
       },
     });
@@ -871,6 +883,38 @@ PAGES.reports = {
       if (e.target.closest('[data-view]')) {
         const m = modal({ title: list.find((r) => r.key === key).title, size: 'wide', body: '<div id="h"></div>', footer: false });
         new DataTable($('#h', m.body), { dataset: key, params: params(card) });
+      }
+    });
+  },
+};
+
+/* ---------- Verify receipt: look a receipt up by the code printed on it (works offline, unlike scanning the QR) ---------- */
+PAGES.verify = {
+  title: 'Verify Receipt', icon: '✓', perm: 'receipts.verify', group: 'Sales',
+  render(view) {
+    const el = section(view, `<div class="card-head"><div><h2>Verify a receipt</h2><div class="muted small">Type the code printed at the bottom of the receipt (like <b>3UGK-G3QD-EKJ5</b>). A match proves the receipt was issued by this system and shows its full details, including whether it was voided and which customer account paid.</div></div></div>
+      <form id="vf" style="display:flex;gap:8px;max-width:520px;margin-top:6px"><input id="vc" placeholder="XXXX-XXXX-XXXX" maxlength="20" autocomplete="off" spellcheck="false" autocapitalize="characters" style="font-family:ui-monospace,monospace;text-transform:uppercase;letter-spacing:1px" aria-label="Receipt code"><button class="btn primary" type="submit">Search</button></form>
+      <div id="vr" style="margin-top:16px"></div>`);
+    const input = $('#vc', el), out = $('#vr', el);
+    input.focus();
+    // format as the cashier types: ABCD-EFGH-IJKL
+    input.addEventListener('input', () => {
+      const t = input.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+      input.value = t.replace(/(.{4})(?=.)/g, '$1-');
+    });
+    $('#vf', el).addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const code = input.value.trim();
+      if (!code) return;
+      out.innerHTML = '<p class="muted">Searching…</p>';
+      try {
+        const s = await api.get('/receipt-verification?code=' + encodeURIComponent(code));
+        out.innerHTML = `<div class="verify-ok"><b>✓ Genuine receipt</b> — the code matches ${esc(s.number)} issued by this system.</div>${saleDetailHtml(s)}
+          <div style="display:flex;gap:8px;margin-top:14px"><button class="btn" data-r>🖨 Print copy</button><button class="btn" data-rp>Receipt PDF (copy)</button></div>`;
+        $('[data-r]', out).onclick = () => openDoc(`/sales/${s.id}/receipt.html?print=1&copy=1`);
+        $('[data-rp]', out).onclick = () => openDoc(`/sales/${s.id}/receipt.pdf?copy=1`);
+      } catch (err) {
+        out.innerHTML = `<div class="verify-bad"><b>✗ Not verified</b> — ${esc(err.message)}</div>`;
       }
     });
   },

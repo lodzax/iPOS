@@ -19,7 +19,7 @@ Optional demo data (products, customers, suppliers, two weeks of sales and demo 
 
 ```bash
 npm run seed         # only on an empty database; change the passwords afterwards
-npm test             # 82 end-to-end API checks on a throw-away database
+npm test             # 83 end-to-end API checks on a throw-away database
 ```
 
 | Variable | Default | Purpose |
@@ -85,3 +85,9 @@ Every sales receipt (print and PDF) carries a QR code and a printed code like `3
 ## Change to a prepaid account, and customer ID
 
 When a sale leaves change due, the Payment screen offers to **transfer the change to the customer's prepaid account** instead of handing it back. If no customer is chosen it offers **Register customer & open prepaid account** (the National ID / Passport number is required there); if the customer has no account it offers to open one. The change is recorded as a `change` entry in the prepaid ledger, appears on the receipt, is **not** taken out of the cash drawer in the Z report (it is shown as "Change to prepaid"), and is taken back if the sale is voided — unless the customer has already spent it, in which case the void is refused. Customers now have a **National ID / Passport number** field (New/Edit Customer forms, searchable, shown in the list).
+
+## Reprints and receipt lookup
+
+- Anything printed from **Sales History** (the receipt button, the sale detail window, customer sales, the dashboard's recent sales) is a **reprint** with a large **COPY** watermark and a "*** COPY ***" heading, in both the print view and the PDF. The receipt printed at the POS right after a sale is the original and has no watermark.
+- **Verify Receipt** (Sales menu, permission `receipts.verify`, given to managers and cashiers): the cashier types the code printed on the receipt and gets the full receipt — header, items, payments, totals, change, the customer, and, if the sale was paid from a prepaid account, the customer account's name. A voided sale shows a VOIDED banner (who, when, why) and its items struck through. The system voids whole sales, not single items, so a voided receipt shows all of its items as voided. This works without internet; the QR code needs a web address the phone can reach, the typed code does not.
+- Each sale's code is now stored when the sale is made (older sales were stamped at upgrade), so it never changes if the business TIN is edited later.
