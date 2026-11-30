@@ -260,6 +260,7 @@ const DEFAULT_SETTINGS = {
   business_tin: '',
   business_vat: '',
   zar_rate: '18.50',
+  public_url: '',           // optional address for receipt QR codes, e.g. https://pos.example.com
   theme_brand: '#972828',   // maroon
   theme_bg: '#f6efdc',      // cream
   theme_side: '#5a1717',    // deep maroon

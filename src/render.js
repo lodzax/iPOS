@@ -1,5 +1,6 @@
 /** Server-rendered, print-optimised HTML for POS receipts and fiscal tax invoices. */
 const QRCode = require('qrcode');
+const verify = require('./verify');
 const { esc, fmtMoney } = require('./util');
 const { METHOD_LABELS, qrPayload, equivalents, sym } = require('./pdf');
 
@@ -12,8 +13,10 @@ function page({ title, body, css, autoPrint }) {
 <script src="/js/print.js"${autoPrint ? ' data-auto="1"' : ''}></script></body></html>`;
 }
 
-function receiptHtml(s, autoPrint) {
+async function receiptHtml(s, autoPrint, origin) {
   const st = s.settings;
+  const v = verify.forSale(s, origin);
+  const qr = await QRCode.toString(v.url, { type: 'svg', margin: 0, width: 96, errorCorrectionLevel: 'M' });
   const rows = s.items.map((i) => `
     <div class="item"><div>${esc(i.name)}</div>
     <div class="r"><span>${n3(i.qty)} x ${fmtMoney(i.price)} ${i.tax_rate > 0 ? '[A]' : '[B]'}</span><span>${fmtMoney(i.total + i.discount)}</span></div></div>`).join('');
@@ -36,6 +39,7 @@ function receiptHtml(s, autoPrint) {
     <hr>${pays}
     ${s.change_usd > 0 ? `<div class="r b"><span>Change (USD)</span><span>${fmtMoney(s.change_usd)}</span></div>` : ''}
     <hr><div class="c small">Prices include VAT. [A] standard rated, [B] zero rated/exempt</div>${vat}
+    <hr><div class="c small b">Scan to verify this receipt</div><div class="qrbox">${qr}</div><div class="c small">Code: <b>${esc(v.code)}</b></div>
     <p class="c i">${esc(st.receipt_footer)}</p>
     <div class="c tiny">This is a sales receipt, not a fiscal tax invoice.</div></div>`;
   return page({ title: `Receipt ${s.number}`, body, autoPrint, css: '@page{size:80mm auto;margin:0}' });

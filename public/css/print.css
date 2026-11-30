@@ -43,3 +43,4 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
   .receipt { width: 100%; padding: 2mm; }
   .invoice { width: auto; min-height: 0; padding: 0; }
 }
+.receipt .qrbox { display: flex; justify-content: center; margin: 4px 0; } .receipt .qrbox svg { width: 26mm; height: 26mm; }

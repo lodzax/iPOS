@@ -1042,7 +1042,8 @@ PAGES.settings = {
         <div class="full">${f('business_name', 'Business name', 'text', 'required')}</div><div class="full">${f('business_address', 'Address')}</div>
         ${f('business_phone', 'Phone')}${f('business_email', 'Email')}
         ${f('business_tin', 'TIN (ZIMRA Tax Identification No.)')}${f('business_vat', 'VAT registration number')}
-        <div class="full">${f('receipt_footer', 'Receipt footer message')}</div></div></div>
+        <div class="full">${f('receipt_footer', 'Receipt footer message')}</div>
+        <div class="full">${f('public_url', 'Public web address (for the receipt QR code)', 'url', 'placeholder="e.g. https://pos.example.com — leave blank to use this address"')}<div class="help">The QR code on every receipt opens a verification page at this address. Customers scan it with their phone, so it must be reachable from outside your shop network (a server on a private address like 192.168.x.x only works on that network). The printed code can also be checked by the business.</div></div></div></div>
       <div class="card"><h2>Currency, tax &amp; controls</h2><div class="form-grid" style="margin-top:12px">
         ${f('vat_rate', 'Default VAT rate %', 'number', 'step="0.01" min="0" max="100"')}
         ${f('max_cashier_discount_pct', 'Max discount % (users without the unlimited-discount permission)', 'number', 'step="0.01" min="0" max="100"')}

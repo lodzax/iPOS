@@ -19,7 +19,7 @@ Optional demo data (products, customers, suppliers, two weeks of sales and demo 
 
 ```bash
 npm run seed         # only on an empty database; change the passwords afterwards
-npm test             # 78 end-to-end API checks on a throw-away database
+npm test             # 79 end-to-end API checks on a throw-away database
 ```
 
 | Variable | Default | Purpose |
@@ -77,3 +77,7 @@ Run behind an HTTPS reverse proxy in production (session cookies become `Secure`
 ## Linux AppImage
 
 `./installer/build-appimage.sh` builds `installer/dist/InventoryPOS-<version>-x86_64.AppImage` (x86_64 Linux with glibc; Node.js is bundled). Make it executable and run it: it starts the server in the background and opens the browser; the first run shows the one-time administrator login. Data and `config.env` live in `~/.local/share/InventoryPOS`. Options: `--stop`, `--foreground`, `--background`, `--reset-admin-password`. By default it listens on this computer only; set `HOST=0.0.0.0` in `config.env` (and open the port in your firewall) for other computers. The build downloads the AppImage type-2 runtime and records its SHA-256 (set `RUNTIME_SHA256` to pin it).
+
+## Receipt verification
+
+Every sales receipt (print and PDF) carries a QR code and a printed code like `3UGK-G3QD-EKJ5`. The code is an HMAC of the receipt number, time, total and business TIN, keyed with the server's secret (`data/.secret` or `JWT_SECRET`), so it cannot be forged or moved to another receipt, and a changed total no longer matches. Scanning the QR opens the public page `/verify/<receipt>/<code>`, which says whether the receipt is genuine (and flags voided sales) and shows only the business, receipt number, date and total. The page is rate-limited. Set **Settings → Public web address** to the address customers can reach (for example `https://pos.example.com`); if it is blank the QR uses the address the receipt was printed from, which only works inside that network. Keep the secret: if it changes, previously issued receipts stop verifying.

@@ -155,6 +155,14 @@ function drawReceipt(doc, s) {
   line();
   doc.font('Helvetica').fontSize(7.5).text('Prices include VAT.  [A] = standard rated, [B] = zero rated/exempt', m, doc.y, { width: w, align: 'center' });
   for (const [rate, v] of Object.entries(s.vat)) row(`VAT ${rate}% included`, fmtMoney(v.tax));
+  if (s.verify) {
+    line();
+    doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#000').text('Scan to verify this receipt', m, doc.y, { width: w, align: 'center' });
+    doc.moveDown(0.3);
+    const qy = doc.y;
+    doc.image(s.verify.qr, (RW - 70) / 2, qy, { width: 70 });
+    doc.font('Helvetica-Bold').fontSize(8).text(`Code: ${s.verify.code}`, m, qy + 78, { width: w, align: 'center' });
+  }
   doc.moveDown(0.5);
   doc.font('Helvetica-Oblique').fontSize(8).text(st.receipt_footer || '', m, doc.y, { width: w, align: 'center' });
   doc.moveDown(0.3);
@@ -162,7 +170,9 @@ function drawReceipt(doc, s) {
   return doc.y + 12;
 }
 
-function receiptPdf(res, s) {
+async function receiptPdf(res, s, origin) {
+  const v = require('./verify').forSale(s, origin);
+  s.verify = { code: v.code, qr: await QRCode.toBuffer(v.url, { margin: 0, width: 240, errorCorrectionLevel: 'M' }) };
   const probe = new PDFDocument({ size: [RW, 3000], margin: 0 });
   probe.on('data', () => {});
   const h = drawReceipt(probe, s);

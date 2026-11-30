@@ -219,6 +219,24 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   }
   await fail('GET', '/api/data/nope/xlsx', null, 404); step('xlsx export for table reports');
 
+  // receipt verification (QR code)
+  const rcHtml = (await call('GET', `/api/sales/${bwpSale.id}/receipt.html`)).data;
+  const vcode = rcHtml.match(/Code: <b>([A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4})<\/b>/)[1];
+  assert.ok(rcHtml.includes('Scan to verify this receipt') && rcHtml.includes('<svg'));
+  assert.strictEqual(vcode, (await call('GET', `/api/sales/${bwpSale.id}/receipt.html`)).data.match(/Code: <b>([^<]+)<\/b>/)[1]);   // stable across reprints
+  cookie = '';   // public: no sign-in needed
+  const good = (await call('GET', `/verify/${bwpSale.number}/${vcode}`)).data; assert.ok(good.includes('Genuine receipt') && good.includes(bwpSale.number) && !good.includes('VOIDED'));
+  assert.ok((await call('GET', `/verify/${bwpSale.number}/${vcode.toLowerCase()}`)).data.includes('Genuine receipt'));
+  const forged = [`/verify/${bwpSale.number}/AAAA-BBBB-CCCC`, `/verify/S-999999/${vcode}`];
+  for (const u of forged) assert.ok((await call('GET', u)).data.includes('Could not be verified'), u);
+  const other = (await call('GET', `/verify/${sale.number || 'S-000001'}/${vcode}`)).data; assert.ok(other.includes('Could not be verified'));   // a code only fits its own receipt
+  await ok('POST', '/api/auth/login', { username: 'admin', password: 'Admin#12345' });
+  const pdfRc = await call('GET', `/api/sales/${bwpSale.id}/receipt.pdf`, null, { raw: true }); assert.strictEqual(Buffer.from(await pdfRc.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
+  await fail('PUT', '/api/settings', { public_url: 'ftp://x' }, 400); await ok('PUT', '/api/settings', { public_url: 'https://pos.example.com/' });
+  assert.ok((await call('GET', `/api/sales/${bwpSale.id}/receipt.html`)).data.length > 1000);
+  await ok('PUT', '/api/settings', { public_url: '' });
+  step('receipt QR + code: stable, public verification page, forgeries and wrong-receipt codes rejected');
+
   // close session -> Z report
   const live = await ok('GET', '/api/session/current');
   assert.ok(live.live.sales >= 3 && live.remaining_sec > 86000 - 120); // 24h window

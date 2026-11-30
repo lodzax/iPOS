@@ -7,6 +7,7 @@ const { datasets, runDataset } = require('./datasets');
 const { loadSale, createSale, voidSale, issueInvoice } = require('./sales');
 const pdf = require('./pdf');
 const xlsx = require('./xlsx');
+const verify = require('./verify');
 const prepaid = require('./prepaid');
 const render = require('./render');
 const sessions = require('./session');
@@ -207,8 +208,8 @@ function guardSaleAccess(sid, user) {
   if (s.user_id !== user.id && !can(user, 'sales.view_all')) throw new HttpError(403, 'You can only access your own sales');
 }
 const html = (res, body) => { res.type('html').send(body); };
-api.get('/sales/:id/receipt.html', (req, res) => { guardSaleAccess(id(req), req.user); html(res, render.receiptHtml(loadSale(id(req)), req.query.print === '1')); });
-api.get('/sales/:id/receipt.pdf', (req, res) => { guardSaleAccess(id(req), req.user); pdf.receiptPdf(res, loadSale(id(req))); });
+api.get('/sales/:id/receipt.html', asyncH(async (req, res) => { guardSaleAccess(id(req), req.user); html(res, await render.receiptHtml(loadSale(id(req)), req.query.print === '1', verify.origin(req))); }));
+api.get('/sales/:id/receipt.pdf', asyncH(async (req, res) => { guardSaleAccess(id(req), req.user); await pdf.receiptPdf(res, loadSale(id(req)), verify.origin(req)); }));
 api.get('/sales/:id/invoice.html', asyncH(async (req, res) => {
   guardSaleAccess(id(req), req.user);
   const s = loadSale(id(req));
@@ -368,7 +369,7 @@ api.delete('/currencies/:code', P('settings.manage'), (req, res) => res.json(cur
 const SETTING_KEYS = {
   business_name: 'string', business_address: 'string', business_phone: 'string', business_email: 'string', business_tin: 'string',
   business_vat: 'string', vat_rate: 'percent', receipt_footer: 'string', max_cashier_discount_pct: 'percent',
-  allow_negative_stock: 'bool', fiscal_device_serial: 'string', fiscal_day: 'string', theme_brand: 'color', theme_bg: 'color', theme_side: 'color',
+  allow_negative_stock: 'bool', fiscal_device_serial: 'string', fiscal_day: 'string', public_url: 'url', theme_brand: 'color', theme_bg: 'color', theme_side: 'color',
 };
 api.get('/settings', (req, res) => res.json(getSettings()));
 api.put('/settings', P('settings.manage'), (req, res) => {
@@ -379,6 +380,7 @@ api.put('/settings', P('settings.manage'), (req, res) => {
       let v = String(req.body[k]).trim().slice(0, 300);
       if (type === 'positive' && !(Number(v) > 0)) throw new HttpError(400, `${k.replace(/_/g, ' ')} must be a positive number`);
       if (type === 'percent' && !(Number(v) >= 0 && Number(v) <= 100)) throw new HttpError(400, `${k.replace(/_/g, ' ')} must be between 0 and 100`);
+      if (type === 'url' && v && !/^https?:\/\/[^\s/$.?#][^\s]*$/i.test(v)) throw new HttpError(400, 'Public web address must start with http:// or https://');
       if (type === 'color' && !/^#[0-9a-fA-F]{6}$/.test(v)) throw new HttpError(400, `${k.replace(/_/g, ' ')} must be a colour like #972828`);
       if (type === 'color') v = v.toLowerCase();
       if (type === 'bool') v = v === '1' || v === 'true' ? '1' : '0';
