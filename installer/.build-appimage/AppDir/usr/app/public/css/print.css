@@ -48,4 +48,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
 /* COPY watermark on reprinted receipts: real text (not a background image) so it prints without 'background graphics' */
 .receipt { position: relative; overflow: hidden; }
 .receipt .wm { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-around; align-items: center; pointer-events: none; z-index: 2; }
-.receipt .wm span { font: bold 52px Arial, Helvetica, sans-serif; letter-spacing: 6px; transform: rotate(-28deg); color: rgba(0, 0, 0, .16); -webkit-print-color-adjust: exact; print-color-adjust: exact; white-space: nowrap; }
+.receipt .wm span { font: bold 56px Arial, Helvetica, sans-serif; letter-spacing: 6px; transform: rotate(-28deg); white-space: nowrap;
+  /* thermal printers only print solid black, so a pale fill disappears: draw a black outline (the fill is a faint extra for laser/inkjet) */
+  color: rgba(0, 0, 0, .10); -webkit-text-stroke: 1.6px #000; paint-order: stroke fill; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.receipt .qrbox { position: relative; z-index: 3; background: #fff; }   /* keep the QR code clean of the watermark so it still scans */
