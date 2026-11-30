@@ -1,6 +1,6 @@
 {
   "name": "inventory-pos",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Inventory Management System with Point of Sale (USD/ZAR cash, EcoCash, OneMoney, InnBucks), receipts and fiscal tax invoices",
   "main": "server.js",
   "private": true,

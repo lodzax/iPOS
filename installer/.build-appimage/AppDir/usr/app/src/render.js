@@ -13,7 +13,7 @@ function page({ title, body, css, autoPrint }) {
 <script src="/js/print.js"${autoPrint ? ' data-auto="1"' : ''}></script></body></html>`;
 }
 
-async function receiptHtml(s, autoPrint, origin) {
+async function receiptHtml(s, autoPrint, origin, copy) {
   const st = s.settings;
   const v = verify.forSale(s, origin);
   const qr = await QRCode.toString(v.url, { type: 'svg', margin: 0, width: 96, errorCorrectionLevel: 'M' });
@@ -22,11 +22,12 @@ async function receiptHtml(s, autoPrint, origin) {
     <div class="r"><span>${n3(i.qty)} x ${fmtMoney(i.price)} ${i.tax_rate > 0 ? '[A]' : '[B]'}</span><span>${fmtMoney(i.total + i.discount)}</span></div></div>`).join('');
   const pays = s.payments.map((p) => `<div class="r"><span>${esc(METHOD_LABELS[p.method])}${p.reference ? ` (${esc(p.reference)})` : ''}</span><span>${esc(sym(s, p.currency))} ${fmtMoney(p.tendered)}</span></div>`).join('');
   const vat = Object.entries(s.vat).map(([rate, v]) => `<div class="r"><span>VAT ${esc(rate)}% included</span><span>${fmtMoney(v.tax)}</span></div>`).join('');
-  const body = `<div class="receipt">
+  const wmCount = Math.max(2, Math.ceil((s.items.length * 2 + s.payments.length + 26) / 14));
+  const body = `<div class="receipt">${copy ? `<div class="wm" aria-hidden="true">${'<span>COPY</span>'.repeat(wmCount)}</div>` : ''}
     <h1>${esc(st.business_name)}</h1>
     <div class="c small">${esc(st.business_address)}<br>${st.business_phone ? 'Tel: ' + esc(st.business_phone) + '<br>' : ''}
       ${st.business_tin ? 'TIN: ' + esc(st.business_tin) + '<br>' : ''}${st.business_vat ? 'VAT No: ' + esc(st.business_vat) : ''}</div>
-    <hr><div class="c b">SALES RECEIPT${s.status === 'voided' ? ' — VOIDED' : ''}</div>
+    <hr><div class="c b">${copy ? '*** COPY *** ' : ''}SALES RECEIPT${s.status === 'voided' ? ' — VOIDED' : ''}</div>
     <div class="r"><span>Receipt #</span><span>${esc(s.number)}</span></div>
     <div class="r"><span>Date</span><span>${esc(s.created_at)}</span></div>
     <div class="r"><span>Cashier</span><span>${esc(s.cashier)}</span></div>
@@ -43,7 +44,7 @@ async function receiptHtml(s, autoPrint, origin) {
     <hr><div class="c small b">Scan to verify this receipt</div><div class="qrbox">${qr}</div><div class="c small">Code: <b>${esc(v.code)}</b></div>
     <p class="c i">${esc(st.receipt_footer)}</p>
     <div class="c tiny">This is a sales receipt, not a fiscal tax invoice.</div></div>`;
-  return page({ title: `Receipt ${s.number}`, body, autoPrint, css: '@page{size:80mm auto;margin:0}' });
+  return page({ title: `${copy ? 'COPY — ' : ''}Receipt ${s.number}`, body, autoPrint, css: '@page{size:80mm auto;margin:0}' });
 }
 
 async function invoiceHtml(s, autoPrint) {

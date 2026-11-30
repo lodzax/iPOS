@@ -133,7 +133,7 @@ function drawReceipt(doc, s) {
   [st.business_address, st.business_phone && `Tel: ${st.business_phone}`, st.business_tin && `TIN: ${st.business_tin}`, st.business_vat && `VAT No: ${st.business_vat}`]
     .filter(Boolean).forEach((t) => doc.text(t, m, doc.y, { width: w, align: 'center' }));
   line();
-  doc.font('Helvetica-Bold').fontSize(9).text(s.status === 'voided' ? 'SALES RECEIPT — VOIDED' : 'SALES RECEIPT', m, doc.y, { width: w, align: 'center' });
+  doc.font('Helvetica-Bold').fontSize(9).text(`${s.copy ? '*** COPY *** ' : ''}${s.status === 'voided' ? 'SALES RECEIPT — VOIDED' : 'SALES RECEIPT'}`, m, doc.y, { width: w, align: 'center' });
   doc.moveDown(0.3);
   row('Receipt #', s.number); row('Date', s.created_at); row('Cashier', s.cashier);
   if (s.customer_name) row('Customer', s.customer_name);
@@ -168,10 +168,18 @@ function drawReceipt(doc, s) {
   doc.font('Helvetica-Oblique').fontSize(8).text(st.receipt_footer || '', m, doc.y, { width: w, align: 'center' });
   doc.moveDown(0.3);
   doc.font('Helvetica').fontSize(6.5).fillColor(MUTED).text('This is a sales receipt, not a fiscal tax invoice.', m, doc.y, { width: w, align: 'center' });
-  return doc.y + 12;
+  const end = doc.y + 12;
+  if (s.copy) {   // COPY watermark across the receipt, repeated down its length
+    for (let y = 70; y < end - 60; y += 170) {
+      doc.save().fillColor('#000').fillOpacity(0.16).font('Helvetica-Bold').fontSize(46).rotate(-28, { origin: [RW / 2, y + 20] })
+        .text('COPY', 0, y, { width: RW, align: 'center', lineBreak: false }).restore();
+    }
+  }
+  return end;
 }
 
-async function receiptPdf(res, s, origin) {
+async function receiptPdf(res, s, origin, copy) {
+  s.copy = !!copy;
   const v = require('./verify').forSale(s, origin);
   s.verify = { code: v.code, qr: await QRCode.toBuffer(v.url, { margin: 0, width: 240, errorCorrectionLevel: 'M' }) };
   const probe = new PDFDocument({ size: [RW, 3000], margin: 0 });

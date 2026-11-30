@@ -6,13 +6,14 @@ const { can } = require('./perms');
 
 const cur = require('./currency');
 const prepaid = require('./prepaid');
+const verify = require('./verify');
 
 /** Everything needed to print a receipt / invoice for a sale. */
 function loadSale(id) {
   const s = db.prepare(`
     SELECT s.*, u.full_name AS cashier, c.name AS customer_name, c.phone AS customer_phone, c.address AS customer_address,
-           c.tin AS customer_tin, c.vat_number AS customer_vat
-    FROM sales s JOIN users u ON u.id = s.user_id LEFT JOIN customers c ON c.id = s.customer_id WHERE s.id = ?`).get(id);
+           c.tin AS customer_tin, c.vat_number AS customer_vat, vu.full_name AS voided_by_name
+    FROM sales s JOIN users u ON u.id = s.user_id LEFT JOIN customers c ON c.id = s.customer_id LEFT JOIN users vu ON vu.id = s.voided_by WHERE s.id = ?`).get(id);
   if (!s) throw new HttpError(404, 'Sale not found');
   s.items = db.prepare('SELECT * FROM sale_items WHERE sale_id = ? ORDER BY id').all(id);
   s.payments = db.prepare('SELECT * FROM payments WHERE sale_id = ? ORDER BY id').all(id);
@@ -125,6 +126,7 @@ function createSale(body, user) {
       'INSERT INTO sales(number,customer_id,user_id,session_id,subtotal,discount,total,tax,zar_rate,change_usd,rates,change_prepaid) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)'
     ).run(number, customerId, user.id, session.id, subtotal, discount, total, tax, rates.ZAR || 0, change, JSON.stringify(rates), toPrepaid ? change : 0).lastInsertRowid;
 
+    verify.assign(saleId);
     const insItem = db.prepare('INSERT INTO sale_items(sale_id,product_id,sku,name,qty,price,cost,tax_rate,discount,total,tax) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
     for (const l of lines) {
       insItem.run(saleId, l.p.id, l.p.sku, l.p.name, l.qty, l.p.price, l.p.cost, l.p.tax_rate, l.discount, l.total, l.tax);

@@ -17,6 +17,7 @@ const GROUPS = [
     ['sales.view', 'View own sales', 1, 1, 0],
     ['sales.view_all', "View all users' sales", 1, 0, 0],
     ['sales.void', 'Void sales', 1, 0, 0],
+    ['receipts.verify', 'Verify any receipt by its code and see its full details', 1, 1, 0],
     ['sessions.view', 'View own sessions & Z reports', 1, 1, 0],
     ['sessions.view_all', "View all users' sessions & Z reports", 1, 0, 0],
     ['sessions.close_others', "Close other users' sessions", 1, 0, 0],
@@ -58,7 +59,7 @@ const CATALOGUE = GROUPS.flatMap(([group, items]) => items.map(([key, label, m, 
 const KEYS = new Set(CATALOGUE.map((p) => p.key));
 const ASSIGNABLE = new Set(CATALOGUE.filter((p) => !p.locked).map((p) => p.key));
 const ROLES = ['manager', 'cashier', 'stock_controller']; // editable roles; admin is implicit
-const LATE_PERMS = ['prepaid.view', 'prepaid.topup', 'prepaid.pay', 'prepaid.adjust'];
+const LATE_PERMS = ['receipts.verify', 'prepaid.view', 'prepaid.topup', 'prepaid.pay', 'prepaid.adjust'];
 const ROLE_LABELS = { admin: 'Administrator', manager: 'Manager', cashier: 'Cashier', stock_controller: 'Stock Controller' };
 
 function defaultsFor(role) { return CATALOGUE.filter((p) => !p.locked && p[role]).map((p) => p.key); }
