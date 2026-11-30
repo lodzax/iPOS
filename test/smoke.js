@@ -210,6 +210,28 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   const del = await ok('DELETE', `/api/customers/${pc.id}`); assert.ok(del.deactivated, 'a customer with a prepaid account is deactivated, not deleted');
   await ok('PUT', `/api/customers/${pc.id}`, { name: 'Prepaid Pat', phone: '0772000111', active: 1 });
 
+  // national ID on customers; change transferred to a prepaid account
+  const idc = await ok('POST', '/api/customers', { name: 'ID Person', national_id: '63-123456-A-42', phone: '0773000222' });
+  assert.strictEqual((await ok('GET', `/api/customers/${idc.id}`)).national_id, '63-123456-A-42');
+  await ok('PUT', `/api/customers/${idc.id}`, { name: 'ID Person', national_id: 'AB123456', phone: '0773000222' });
+  assert.strictEqual((await ok('GET', '/api/data/customers?q=AB123456')).rows[0].national_id, 'AB123456'); step('customers store a National ID / Passport number (searchable)');
+  const cashBefore = (await ok('GET', '/api/session/current')).live.cash.by_currency.find((c) => c.code === 'USD').expected;
+  await fail('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_usd', amount: 20 }], change_to_prepaid: true }, 400);   // no customer
+  await fail('POST', '/api/sales', { customer_id: idc.id, items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_usd', amount: 20 }], change_to_prepaid: true }, 400);   // no prepaid account yet
+  await ok('POST', `/api/prepaid/${idc.id}/open`, {});
+  const chg = await ok('POST', '/api/sales', { customer_id: idc.id, items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_usd', amount: 20 }], change_to_prepaid: true });
+  assert.strictEqual(chg.change_usd, 10); assert.strictEqual(chg.change_prepaid, 10); assert.strictEqual(chg.prepaid_balance, 10); assert.strictEqual((await ok('GET', `/api/prepaid/${idc.id}`)).balance, 10);
+  const cashAfter = (await ok('GET', '/api/session/current')).live.cash;
+  assert.strictEqual(cashAfter.by_currency.find((c) => c.code === 'USD').expected, cashBefore + 20);   // 20 taken, no change handed out of the drawer
+  const chgRc = (await call('GET', `/api/sales/${chg.id}/receipt.html`)).data; assert.ok(chgRc.includes('Change to prepaid acct') && !chgRc.includes('<span>Change (USD)</span>'));
+  const normal = await ok('POST', '/api/sales', { customer_id: idc.id, items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_usd', amount: 20 }] });   // change handed back in cash as usual
+  assert.strictEqual(normal.change_prepaid, 0); assert.strictEqual((await ok('GET', `/api/prepaid/${idc.id}`)).balance, 10);
+  assert.ok((await ok('GET', `/api/data/prepaid_transactions?customer_id=${idc.id}`)).rows.some((r) => r.type === 'change' && r.amount_usd === 10)); step('change can be transferred to a prepaid account (drawer cash unaffected); otherwise given back');
+  await ok('POST', `/api/sales/${chg.id}/void`, { reason: 'test' }); assert.strictEqual((await ok('GET', `/api/prepaid/${idc.id}`)).balance, 0);
+  const chg2 = await ok('POST', '/api/sales', { customer_id: idc.id, items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_usd', amount: 20 }], change_to_prepaid: true });
+  await ok('POST', '/api/sales', { customer_id: idc.id, items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'prepaid', amount: 10 }] });   // the credited change is spent
+  const blocked = await fail('POST', `/api/sales/${chg2.id}/void`, { reason: 'x' }, 400); assert.match(blocked.error, /already been spent/); step('voiding takes the credited change back, unless it has already been spent');
+
   // xlsx export
   for (const r of ['products', 'sales', 'prepaid_accounts', 'prepaid_transactions', 'stock_valuation']) {
     const x = await call('GET', `/api/data/${r}/xlsx?limit=5`, null, { raw: true }); assert.strictEqual(x.status, 200, r);

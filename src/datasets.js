@@ -125,16 +125,16 @@ const datasets = {
   },
   customers: {
     title: 'Customer List', perm: 'customers.view', orderBy: 'name',
-    sql: `SELECT c.id, c.name, c.email, c.phone, c.address, c.tin, c.vat_number, c.active, c.created_at,
+    sql: `SELECT c.id, c.name, c.email, c.phone, c.address, c.tin, c.vat_number, c.national_id, c.active, c.created_at,
                  COUNT(s.id) AS orders, COALESCE(SUM(s.total), 0) AS spent,
                  EXISTS (SELECT 1 FROM prepaid_accounts pa WHERE pa.customer_id = c.id AND pa.active = 1) AS has_prepaid,
                  (SELECT ROUND(SUM(t.amount_usd), 2) FROM prepaid_txns t WHERE t.customer_id = c.id
                     AND EXISTS (SELECT 1 FROM prepaid_accounts pa WHERE pa.customer_id = c.id AND pa.active = 1)) AS prepaid_balance
           FROM customers c LEFT JOIN sales s ON s.customer_id = c.id AND s.status = 'completed' GROUP BY c.id`,
-    search: ['name', 'email', 'phone', 'tin', 'vat_number', 'address'],
+    search: ['name', 'email', 'phone', 'tin', 'vat_number', 'address', 'national_id'],
     filters: { active: (v) => ['active = ?', v], prepaid: (v) => ['has_prepaid = ?', v] },
     columns: [
-      { key: 'name', label: 'Name', w: 2 }, { key: 'phone', label: 'Phone', w: 1.3 }, { key: 'email', label: 'Email', w: 2 },
+      { key: 'name', label: 'Name', w: 2 }, { key: 'phone', label: 'Phone', w: 1.3 }, { key: 'national_id', label: 'ID / Passport', w: 1.2 }, { key: 'email', label: 'Email', w: 2 },
       { key: 'tin', label: 'TIN', w: 1.1 }, { key: 'orders', label: 'Orders', type: 'int', w: 0.8 }, { key: 'prepaid_balance', label: 'Prepaid bal.', type: 'money', w: 1, sum: true },
       { key: 'spent', label: 'Total spent', type: 'money', w: 1.1, sum: true }, { key: 'active', label: 'Status', type: 'active', w: 0.8 },
     ],
@@ -236,7 +236,7 @@ const datasets = {
   prepaid_accounts: {
     title: 'Prepaid Accounts', perm: 'prepaid.view', orderBy: 'customer',
     sql: `SELECT c.id, c.name AS customer, c.phone, pa.created_at AS opened_at, pa.active,
-                 COALESCE((SELECT SUM(amount_usd) FROM prepaid_txns t WHERE t.customer_id = c.id AND t.type = 'topup'), 0) AS topped_up,
+                 COALESCE((SELECT SUM(amount_usd) FROM prepaid_txns t WHERE t.customer_id = c.id AND t.type IN ('topup','change')), 0) AS topped_up,
                  COALESCE(-(SELECT SUM(amount_usd) FROM prepaid_txns t WHERE t.customer_id = c.id AND t.type IN ('payment','refund')), 0) AS spent,
                  COALESCE((SELECT SUM(amount_usd) FROM prepaid_txns t WHERE t.customer_id = c.id), 0) AS balance,
                  (SELECT MAX(created_at) FROM prepaid_txns t WHERE t.customer_id = c.id) AS last_activity

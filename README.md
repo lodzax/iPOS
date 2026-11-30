@@ -19,7 +19,7 @@ Optional demo data (products, customers, suppliers, two weeks of sales and demo 
 
 ```bash
 npm run seed         # only on an empty database; change the passwords afterwards
-npm test             # 79 end-to-end API checks on a throw-away database
+npm test             # 82 end-to-end API checks on a throw-away database
 ```
 
 | Variable | Default | Purpose |
@@ -81,3 +81,7 @@ Run behind an HTTPS reverse proxy in production (session cookies become `Secure`
 ## Receipt verification
 
 Every sales receipt (print and PDF) carries a QR code and a printed code like `3UGK-G3QD-EKJ5`. The code is an HMAC of the receipt number, time, total and business TIN, keyed with the server's secret (`data/.secret` or `JWT_SECRET`), so it cannot be forged or moved to another receipt, and a changed total no longer matches. Scanning the QR opens the public page `/verify/<receipt>/<code>`, which says whether the receipt is genuine (and flags voided sales) and shows only the business, receipt number, date and total. The page is rate-limited. Set **Settings → Public web address** to the address customers can reach (for example `https://pos.example.com`); if it is blank the QR uses the address the receipt was printed from, which only works inside that network. Keep the secret: if it changes, previously issued receipts stop verifying.
+
+## Change to a prepaid account, and customer ID
+
+When a sale leaves change due, the Payment screen offers to **transfer the change to the customer's prepaid account** instead of handing it back. If no customer is chosen it offers **Register customer & open prepaid account** (the National ID / Passport number is required there); if the customer has no account it offers to open one. The change is recorded as a `change` entry in the prepaid ledger, appears on the receipt, is **not** taken out of the cash drawer in the Z report (it is shown as "Change to prepaid"), and is taken back if the sale is voided — unless the customer has already spent it, in which case the void is refused. Customers now have a **National ID / Passport number** field (New/Edit Customer forms, searchable, shown in the list).

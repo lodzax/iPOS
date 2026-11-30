@@ -50,6 +50,7 @@ function lines(r) {
     if (p.currency !== 'USD') row('   USD value', fmtMoney(p.usd));
   });
   row('Change given (USD)', fmtMoney(r.change_usd));
+  if (r.change_prepaid > 0) row('Change to prepaid (USD)', fmtMoney(r.change_prepaid));
   if (r.topups && r.topups.length) {
     hr();
     h('PREPAID TOP-UPS (not sales)');

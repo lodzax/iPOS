@@ -235,6 +235,24 @@ CREATE INDEX IF NOT EXISTS idx_prepaid_customer ON prepaid_txns(customer_id);
 CREATE INDEX IF NOT EXISTS idx_prepaid_session ON prepaid_txns(session_id);
 `);
 
+// prepaid_txns gained a 'change' type (change from a sale credited to the account): widen the CHECK, and add the other new columns
+if (!db.prepare("SELECT sql FROM sqlite_master WHERE name = 'prepaid_txns'").get().sql.includes("'change'")) {
+  db.transaction(() => {
+    db.exec(`CREATE TABLE prepaid_txns_new (
+      id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id),
+      type TEXT NOT NULL CHECK (type IN ('topup','payment','refund','adjustment','change')), amount_usd REAL NOT NULL,
+      method TEXT, currency TEXT, tendered REAL, rate REAL, reference TEXT, phone TEXT,
+      sale_id INTEGER REFERENCES sales(id), session_id INTEGER REFERENCES pos_sessions(id), user_id INTEGER REFERENCES users(id),
+      note TEXT, created_at TEXT NOT NULL DEFAULT (${NOW}));
+      INSERT INTO prepaid_txns_new SELECT id,customer_id,type,amount_usd,method,currency,tendered,rate,reference,phone,sale_id,session_id,user_id,note,created_at FROM prepaid_txns;
+      DROP TABLE prepaid_txns; ALTER TABLE prepaid_txns_new RENAME TO prepaid_txns;
+      CREATE INDEX IF NOT EXISTS idx_prepaid_customer ON prepaid_txns(customer_id);
+      CREATE INDEX IF NOT EXISTS idx_prepaid_session ON prepaid_txns(session_id);`);
+  })();
+}
+for (const [tbl, col, ddl] of [['sales', 'change_prepaid', 'REAL NOT NULL DEFAULT 0'], ['customers', 'national_id', 'TEXT']])
+  if (!db.prepare(`PRAGMA table_info(${tbl})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${tbl} ADD COLUMN ${col} ${ddl}`);
+
 // users.role used to allow only admin/manager/cashier; rebuild the table (same data) so the Stock Controller role fits.
 if (!db.prepare("SELECT sql FROM sqlite_master WHERE name = 'users'").get().sql.includes('stock_controller')) {
   db.pragma('foreign_keys = OFF');

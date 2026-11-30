@@ -37,7 +37,8 @@ async function receiptHtml(s, autoPrint, origin) {
     <div class="r big"><span>TOTAL (USD)</span><span>${fmtMoney(s.total)}</span></div>
     ${equivalents(s).map((e) => `<div class="r"><span>Total (${esc(e.code)} @ ${n3(e.rate)})</span><span>${esc(e.symbol)} ${fmtMoney(e.amount)}</span></div>`).join('')}
     <hr>${pays}
-    ${s.change_usd > 0 ? `<div class="r b"><span>Change (USD)</span><span>${fmtMoney(s.change_usd)}</span></div>` : ''}
+    ${s.change_usd - (s.change_prepaid || 0) > 0.004 ? `<div class="r b"><span>Change (USD)</span><span>${fmtMoney(s.change_usd - s.change_prepaid)}</span></div>` : ''}
+    ${s.change_prepaid > 0 ? `<div class="r b"><span>Change to prepaid acct</span><span>${fmtMoney(s.change_prepaid)}</span></div>` : ''}
     <hr><div class="c small">Prices include VAT. [A] standard rated, [B] zero rated/exempt</div>${vat}
     <hr><div class="c small b">Scan to verify this receipt</div><div class="qrbox">${qr}</div><div class="c small">Code: <b>${esc(v.code)}</b></div>
     <p class="c i">${esc(st.receipt_footer)}</p>
@@ -64,7 +65,7 @@ async function invoiceHtml(s, autoPrint) {
     <div class="bill"><b>BILL TO</b><br>${esc(f.buyer_name || 'Walk-in customer')}<div class="muted">${esc(f.buyer_address || '')}
       ${f.buyer_tin ? ` &nbsp;TIN: ${esc(f.buyer_tin)}` : ''}${f.buyer_vat ? ` &nbsp;VAT No: ${esc(f.buyer_vat)}` : ''}</div></div>
     <table class="items"><thead><tr><th>Description</th><th class="r">Qty</th><th class="r">Unit price</th><th class="r">VAT %</th><th class="r">VAT</th><th class="r">Total (incl.)</th></tr></thead><tbody>${rows}</tbody></table>
-    <div class="foot"><div class="pay"><b>PAYMENT</b>${pays}${s.change_usd > 0 ? `<div>Change given: $${fmtMoney(s.change_usd)}</div>` : ''}</div>
+    <div class="foot"><div class="pay"><b>PAYMENT</b>${pays}${s.change_usd - (s.change_prepaid || 0) > 0.004 ? `<div>Change given: $${fmtMoney(s.change_usd - s.change_prepaid)}</div>` : ''}${s.change_prepaid > 0 ? `<div>Change credited to prepaid account: $${fmtMoney(s.change_prepaid)}</div>` : ''}</div>
       <table class="tot"><tr><td>Subtotal (incl. VAT)</td><td class="r">${fmtMoney(s.subtotal)}</td></tr>
       ${s.discount > 0 ? `<tr><td>Discount</td><td class="r">-${fmtMoney(s.discount)}</td></tr>` : ''}${vat}
       <tr><td>Total VAT</td><td class="r">${fmtMoney(s.tax)}</td></tr>

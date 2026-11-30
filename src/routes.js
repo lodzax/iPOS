@@ -93,6 +93,7 @@ crud('/customers', 'customers', {
   name: { type: 'string', required: true, max: 120, label: 'Name' },
   email: { type: 'email', label: 'Email' }, phone: { type: 'string', max: 40 }, address: { type: 'string', max: 250 },
   tin: { type: 'string', max: 40 }, vat_number: { type: 'string', max: 40 }, notes: { type: 'string', max: 500 },
+  national_id: { type: 'string', max: 30, label: 'National ID / Passport number' },
   active: { type: 'bool', default: 1 },
 }, { read: 'customers.view', write: 'customers.manage', remove: 'customers.delete' });
 

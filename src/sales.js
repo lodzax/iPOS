@@ -109,13 +109,21 @@ function createSale(body, user) {
       customerId = c.id;
     }
 
+    // optionally credit the change to the customer's prepaid account instead of handing it back
+    const toPrepaid = !!body.change_to_prepaid && change > 0.005;
+    if (toPrepaid) {
+      if (!can(user, 'prepaid.topup')) throw new HttpError(403, 'You are not allowed to credit a prepaid account');
+      if (!customerId) throw new HttpError(400, 'Choose the customer whose prepaid account should receive the change');
+      const a = prepaid.account(customerId);
+      if (!a || !a.active) throw new HttpError(400, 'This customer has no prepaid account. Open one first.');
+    }
     const prepaidUsd = round2(pays.filter((p) => p.prepaid).reduce((a, p) => a + p.amount_usd, 0));
     if (prepaidUsd > 0 && !customerId) throw new HttpError(400, 'Choose the customer whose prepaid account is being used');
 
     const number = nextNumber('sale', 'S-');
     const saleId = db.prepare(
-      'INSERT INTO sales(number,customer_id,user_id,session_id,subtotal,discount,total,tax,zar_rate,change_usd,rates) VALUES (?,?,?,?,?,?,?,?,?,?,?)'
-    ).run(number, customerId, user.id, session.id, subtotal, discount, total, tax, rates.ZAR || 0, change, JSON.stringify(rates)).lastInsertRowid;
+      'INSERT INTO sales(number,customer_id,user_id,session_id,subtotal,discount,total,tax,zar_rate,change_usd,rates,change_prepaid) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)'
+    ).run(number, customerId, user.id, session.id, subtotal, discount, total, tax, rates.ZAR || 0, change, JSON.stringify(rates), toPrepaid ? change : 0).lastInsertRowid;
 
     const insItem = db.prepare('INSERT INTO sale_items(sale_id,product_id,sku,name,qty,price,cost,tax_rate,discount,total,tax) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
     for (const l of lines) {
@@ -125,7 +133,8 @@ function createSale(body, user) {
     const insPay = db.prepare('INSERT INTO payments(sale_id,method,currency,tendered,rate,amount_usd,reference,phone) VALUES (?,?,?,?,?,?,?,?)');
     for (const p of pays) insPay.run(saleId, p.method, p.currency, p.tendered, p.rate, p.amount_usd, p.reference, p.phone);
     if (prepaidUsd > 0) prepaid.spend(customerId, prepaidUsd, saleId, session.id, user.id);
-    return { id: Number(saleId), number, total, change_usd: change };
+    if (toPrepaid) prepaid.creditChange(customerId, change, saleId, session.id, user.id, number);
+    return { id: Number(saleId), number, total, change_usd: change, change_prepaid: toPrepaid ? change : 0, prepaid_balance: customerId && prepaid.account(customerId) ? prepaid.balance(customerId) : null };
   })();
 }
 
