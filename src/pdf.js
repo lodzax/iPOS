@@ -171,8 +171,9 @@ function drawReceipt(doc, s) {
   const end = doc.y + 12;
   if (s.copy) {   // COPY watermark across the receipt, repeated down its length
     for (let y = 70; y < end - 60; y += 170) {
-      doc.save().fillColor('#000').fillOpacity(0.16).font('Helvetica-Bold').fontSize(46).rotate(-28, { origin: [RW / 2, y + 20] })
-        .text('COPY', 0, y, { width: RW, align: 'center', lineBreak: false }).restore();
+      // outlined in solid black: thermal printers drop pale grey fills, so the watermark must be real black lines
+      doc.save().fillColor('#000').fillOpacity(0.10).strokeColor('#000').strokeOpacity(1).lineWidth(1.4).font('Helvetica-Bold').fontSize(48).rotate(-28, { origin: [RW / 2, y + 20] })
+        .text('COPY', 0, y, { width: RW, align: 'center', lineBreak: false, fill: true, stroke: true }).restore();
     }
   }
   return end;
