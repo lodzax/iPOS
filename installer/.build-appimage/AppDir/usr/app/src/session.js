@@ -57,7 +57,7 @@ function computeReport(id, kind) {
   const st = getSettings();
   const one = (sql) => db.prepare(sql).get(id);
   const t = one(`SELECT COUNT(*) n, COALESCE(SUM(subtotal),0) subtotal, COALESCE(SUM(discount),0) discount, COALESCE(SUM(total),0) total,
-                        COALESCE(SUM(tax),0) tax, COALESCE(SUM(change_usd),0) change_usd, MIN(number) first_sale, MAX(number) last_sale
+                        COALESCE(SUM(tax),0) tax, COALESCE(SUM(change_usd - change_prepaid),0) change_usd, COALESCE(SUM(change_prepaid),0) change_prepaid, MIN(number) first_sale, MAX(number) last_sale
                  FROM sales WHERE session_id = ? AND status = 'completed'`);
   const v = one("SELECT COUNT(*) n, COALESCE(SUM(total),0) total FROM sales WHERE session_id = ? AND status = 'voided'");
   const items = one("SELECT COALESCE(SUM(i.qty),0) q FROM sale_items i JOIN sales x ON x.id = i.sale_id WHERE x.session_id = ? AND x.status = 'completed'").q;
@@ -87,7 +87,7 @@ function computeReport(id, kind) {
     kind, session_id: s.id, z_number: s.z_number, cashier: s.cashier, opened_at: s.opened_at, closed_at: s.closed_at, close_reason: s.close_reason,
     float_usd: fl.USD || 0, float_zar: fl.ZAR || 0, notes: s.notes,
     sales: t.n, voided: v.n, voided_total: round2(v.total), items: items, first_sale: t.first_sale, last_sale: t.last_sale,
-    subtotal: round2(t.subtotal), discount: round2(t.discount), total: round2(t.total), tax: round2(t.tax), net: round2(t.total - t.tax), change_usd: round2(t.change_usd),
+    subtotal: round2(t.subtotal), discount: round2(t.discount), total: round2(t.total), tax: round2(t.tax), net: round2(t.total - t.tax), change_usd: round2(t.change_usd), change_prepaid: round2(t.change_prepaid),
     vat, payments, topups, topup_usd: round2(topups.reduce((a, p) => a + p.usd, 0)),
     cash: {
       by_currency: by,

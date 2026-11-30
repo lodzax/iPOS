@@ -209,7 +209,7 @@ async function posScreen(view, sess) {
       const nw = document.createElement('button');
       nw.className = 'btn'; nw.textContent = '+ New'; nw.onclick = () => formModal({
         title: 'New customer', values: { active: 1 },
-        fields: [{ name: 'name', label: 'Name', required: true, full: true }, { name: 'phone', label: 'Phone' }, { name: 'email', label: 'Email', type: 'email' }, { name: 'tin', label: 'TIN' }, { name: 'vat_number', label: 'VAT number' }, { name: 'address', label: 'Address', full: true }],
+        fields: [{ name: 'name', label: 'Name', required: true, full: true }, { name: 'phone', label: 'Phone' }, { name: 'national_id', label: 'National ID / Passport No.' }, { name: 'email', label: 'Email', type: 'email' }, { name: 'tin', label: 'TIN' }, { name: 'vat_number', label: 'VAT number' }, { name: 'address', label: 'Address', full: true }],
         onSubmit: async (v) => { S.customer = await api.post('/customers', v); drawCustomer(); },
       });
       row.append(ta.el, nw); box.replaceChildren(row);
@@ -253,10 +253,12 @@ async function posScreen(view, sess) {
       const maxPct = Number(session.settings.max_cashier_discount_pct) || 0;
       if (!has('pos.discount_unlimited') && subtotal() > 0 && (discount() / subtotal()) * 100 > maxPct + 1e-9) return toast(`Your maximum discount is ${maxPct}%`, 'error');
       // prepaid account of the chosen customer (if any): the balance can be spent as a payment
-      const pp = S.customer && has('prepaid.pay') ? await api.get('/prepaid/' + S.customer.id).catch(() => null) : null;
-      const ppOn = !!(pp && pp.account);
+      let pp = S.customer && (has('prepaid.pay') || has('prepaid.topup')) ? await api.get('/prepaid/' + S.customer.id).catch(() => null) : null;
+      let ppOn = !!(pp && pp.account);
+      let toPrepaid = false;   // send the change to the customer's prepaid account instead of handing it back
       const pays = [];
       let method = 'cash_usd';
+      const canPay = has('prepaid.pay');
       const ppLeft = () => round2(Math.max((ppOn ? pp.balance : 0) - pays.filter((p) => p.method === 'prepaid').reduce((a, p) => a + p.usd, 0), 0));
       const paidUsd = () => round2(pays.reduce((a, p) => a + p.usd, 0));
       const remaining = () => round2(Math.max(due - paidUsd(), 0));
@@ -266,7 +268,7 @@ async function posScreen(view, sess) {
       const body = document.createElement('div');
       body.innerHTML = `
         <div class="pay-summary"><div class="row"><span>Amount due</span><span class="big">${fmt.money(due)}</span></div>${curActive().filter((c) => c.code !== 'USD').map((c) => `<div class="row muted"><span>${esc(c.code)} equivalent @ ${fmt.num(c.rate)}</span><b>${fmt.cur(due * c.rate, c.code)}</b></div>`).join('')}</div>
-        <div class="pay-methods" id="pm">${activeMethodKeys().filter((k) => k !== 'prepaid' || ppOn).map((k) => `<button type="button" data-m="${k}" class="${k === method ? 'on' : ''}">${esc(methodOf(k).label)}</button>`).join('')}</div>
+        <div class="pay-methods" id="pm"></div>
         <form id="pf"><div class="form-grid">
           <label><span id="amtLbl">Amount tendered (USD)</span><input id="amt" type="number" step="0.01" min="0.01" inputmode="decimal" autocomplete="off"></label>
           <div id="mobFields" class="hidden" style="display:contents">
@@ -275,12 +277,17 @@ async function posScreen(view, sess) {
           </div>
           <div class="full" id="quick"></div>
         </div><div class="error hidden" id="perr" style="margin-top:10px"></div><button class="btn block" type="submit" style="margin-top:10px">Add payment</button></form>
-        <div id="plist" style="margin-top:12px"></div><div class="pay-summary" id="psum"></div>`;
+        <div id="plist" style="margin-top:12px"></div><div class="pay-summary" id="psum"></div><div id="chg"></div>`;
       const m = modal({ title: 'Payment', size: 'mid', body, footer: '<button class="btn" data-c>Back to cart</button><button class="btn primary lg" data-done disabled>Complete sale</button>' });
       const $b = (s) => $(s, body);
       const doneBtn = $('[data-done]', m.foot);
       $('[data-c]', m.foot).onclick = m.close;
       const err = (t) => { const e = $b('#perr'); e.textContent = t || ''; e.classList.toggle('hidden', !t); };
+
+      const drawMethods = () => {
+        $b('#pm').innerHTML = activeMethodKeys().filter((k) => k !== 'prepaid' || (ppOn && canPay)).map((k) => `<button type="button" data-m="${k}" class="${k === method ? 'on' : ''}">${esc(methodOf(k).label)}</button>`).join('');
+      };
+      drawMethods();
 
       const setMethod = (k) => {
         method = k; const mm = methodOf(k);
@@ -307,8 +314,44 @@ async function posScreen(view, sess) {
           <div class="row ${rem > 0 ? '' : 'muted'}"><span>Remaining</span><b class="${rem > 0 ? 'big' : ''}">${fmt.money(rem)} <span class="muted small">${curActive().filter((c) => c.code !== 'USD').map((c) => `/ ${fmt.cur(rem * c.rate, c.code)}`).join(' ')}</span></b></div>
           ${ch > 0 ? `<div class="row"><span>Change due (USD)</span><b class="big" style="color:var(--ok)">${fmt.money(ch)}</b></div>` : ''}`;
         doneBtn.disabled = !(rem <= 0.005 && pays.length);
+        drawChange();
         setMethod(method);
       };
+
+      /* change due: hand it back, or transfer it to the customer's prepaid account (registering the customer / opening the account if needed) */
+      function drawChange() {
+        const box = $b('#chg'), ch = changeUsd();
+        if (ch <= 0.005 || !has('prepaid.topup')) { toPrepaid = false; box.innerHTML = ''; return; }
+        if (ppOn) {
+          box.innerHTML = `<label class="check prepaid-change"><input type="checkbox" id="toPre" ${toPrepaid ? 'checked' : ''}> <span>Transfer the <b>${fmt.money(ch)}</b> change to <b>${esc(S.customer.name)}</b>'s prepaid account <span class="muted small">(balance ${fmt.money(pp.balance)} → ${fmt.money(round2(pp.balance + ch))})</span></span></label>`;
+        } else if (S.customer) {
+          box.innerHTML = `<div class="prepaid-change"><span>${esc(S.customer.name)} has no prepaid account.</span> <button type="button" class="btn small" id="openAcct">Open prepaid account &amp; transfer change</button></div>`;
+        } else {
+          box.innerHTML = `<div class="prepaid-change"><span>Customer not registered.</span> <button type="button" class="btn small" id="regCust">Register customer &amp; open prepaid account</button></div>`;
+        }
+      }
+      const adopt = (customer, balance) => {   // a customer / prepaid account now exists: use it for this sale and send the change there
+        S.customer = customer; drawCustomer();
+        pp = { account: true, balance, customer }; ppOn = true; toPrepaid = true;
+        drawMethods(); refresh();
+      };
+      $b('#chg').addEventListener('change', (e) => { if (e.target.id === 'toPre') toPrepaid = e.target.checked; });
+      $b('#chg').addEventListener('click', async (e) => {
+        if (e.target.closest('#openAcct')) {
+          try { await api.post(`/prepaid/${S.customer.id}/open`); adopt(S.customer, 0); toast('Prepaid account opened', 'ok'); } catch (e2) { err(e2.message); }
+        } else if (e.target.closest('#regCust')) {
+          formModal({
+            title: 'Register customer & open prepaid account', submitLabel: 'Register & open account', values: { active: 1 },
+            fields: [{ name: 'name', label: 'Name', required: true, full: true }, { name: 'national_id', label: 'National ID / Passport No.', required: true }, { name: 'phone', label: 'Phone' },
+              { name: 'email', label: 'Email', type: 'email' }, { name: 'address', label: 'Address', full: true }],
+            onSubmit: async (v) => {
+              const c = await api.post('/customers', { ...v, active: 1 });
+              try { await api.post(`/prepaid/${c.id}/open`); } catch (e3) { S.customer = c; drawCustomer(); throw new Error(`Customer registered, but the prepaid account could not be opened: ${e3.message}`); }
+              adopt(c, 0); toast(`${c.name} registered with a prepaid account — the change will be transferred`, 'ok');
+            },
+          });
+        }
+      });
       $b('#plist').addEventListener('click', (e) => { const r = e.target.closest('[data-rm]'); if (r) { pays.splice(Number(r.dataset.rm), 1); err(''); refresh(); } });
 
       $b('#pf').addEventListener('submit', (e) => {
@@ -340,7 +383,7 @@ async function posScreen(view, sess) {
         doneBtn.disabled = true; doneBtn.textContent = 'Processing…';
         try {
           const res = await api.post('/sales', {
-            customer_id: S.customer ? S.customer.id : null, discount: discount(),
+            customer_id: S.customer ? S.customer.id : null, discount: discount(), change_to_prepaid: toPrepaid && ppOn && changeUsd() > 0.005,
             items: S.cart.map((l) => ({ product_id: l.product_id, qty: l.qty })),
             payments: pays.map((p) => ({ method: p.method, amount: p.amount, phone: p.phone, reference: p.reference })),
           });
@@ -351,9 +394,11 @@ async function posScreen(view, sess) {
     }
 
     function saleComplete(res) {
+      const cashChange = round2(res.change_usd - (res.change_prepaid || 0));
       const body = document.createElement('div');
       body.innerHTML = `<div class="change-box"><div>Sale ${esc(res.number)} complete</div><div class="big">${fmt.money(res.total)}</div></div>
-        ${res.change_usd > 0 ? `<div class="pay-summary"><div class="row"><span>Change to give (USD)</span><span class="big">${fmt.money(res.change_usd)}</span></div>${curActive().filter((c) => c.code !== 'USD').map((c) => `<div class="row muted"><span>${esc(c.code)} equivalent</span><b>${fmt.cur(res.change_usd * c.rate, c.code)}</b></div>`).join('')}</div>` : ''}
+        ${res.change_prepaid > 0 ? `<div class="pay-summary"><div class="row"><span>Change credited to prepaid account</span><span class="big">${fmt.money(res.change_prepaid)}</span></div><div class="row muted"><span>${esc(S.customer ? S.customer.name : '')} — new balance</span><b>${fmt.money(res.prepaid_balance)}</b></div></div>` : ''}
+        ${res.change_usd - (res.change_prepaid || 0) > 0.004 ? `<div class="pay-summary"><div class="row"><span>Change to give (USD)</span><span class="big">${fmt.money(cashChange)}</span></div>${curActive().filter((c) => c.code !== 'USD').map((c) => `<div class="row muted"><span>${esc(c.code)} equivalent</span><b>${fmt.cur(cashChange * c.rate, c.code)}</b></div>`).join('')}</div>` : ''}
         <div class="grid halves" style="margin-top:14px">
           <button class="btn lg" data-p="r">🖨 Print receipt</button>${has('sales.invoice') ? '<button class="btn lg" data-p="i">Fiscal tax invoice</button>' : '<span></span>'}
           <button class="btn" data-p="rp">Receipt PDF</button><button class="btn" data-p="v">View sale</button></div>`;

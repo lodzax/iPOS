@@ -151,10 +151,19 @@ function drawReceipt(doc, s) {
   for (const p of s.payments) {
     row(METHOD_LABELS[p.method] + (p.reference ? ` (${p.reference})` : ''), sym(s, p.currency) + ' ' + fmtMoney(p.tendered));
   }
-  if (s.change_usd > 0) row('Change (USD)', fmtMoney(s.change_usd), { bold: true });
+  if (s.change_usd - (s.change_prepaid || 0) > 0.004) row('Change (USD)', fmtMoney(s.change_usd - s.change_prepaid), { bold: true });
+  if (s.change_prepaid > 0) row('Change to prepaid acct', fmtMoney(s.change_prepaid), { bold: true });
   line();
   doc.font('Helvetica').fontSize(7.5).text('Prices include VAT.  [A] = standard rated, [B] = zero rated/exempt', m, doc.y, { width: w, align: 'center' });
   for (const [rate, v] of Object.entries(s.vat)) row(`VAT ${rate}% included`, fmtMoney(v.tax));
+  if (s.verify) {
+    line();
+    doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#000').text('Scan to verify this receipt', m, doc.y, { width: w, align: 'center' });
+    doc.moveDown(0.3);
+    const qy = doc.y;
+    doc.image(s.verify.qr, (RW - 70) / 2, qy, { width: 70 });
+    doc.font('Helvetica-Bold').fontSize(8).text(`Code: ${s.verify.code}`, m, qy + 78, { width: w, align: 'center' });
+  }
   doc.moveDown(0.5);
   doc.font('Helvetica-Oblique').fontSize(8).text(st.receipt_footer || '', m, doc.y, { width: w, align: 'center' });
   doc.moveDown(0.3);
@@ -162,7 +171,9 @@ function drawReceipt(doc, s) {
   return doc.y + 12;
 }
 
-function receiptPdf(res, s) {
+async function receiptPdf(res, s, origin) {
+  const v = require('./verify').forSale(s, origin);
+  s.verify = { code: v.code, qr: await QRCode.toBuffer(v.url, { margin: 0, width: 240, errorCorrectionLevel: 'M' }) };
   const probe = new PDFDocument({ size: [RW, 3000], margin: 0 });
   probe.on('data', () => {});
   const h = drawReceipt(probe, s);
@@ -266,7 +277,8 @@ async function invoicePdf(res, s) {
     doc.text(`${METHOD_LABELS[p.method]}${p.reference ? ` — ref ${p.reference}` : ''}: ${sym(s, p.currency)}${fmtMoney(p.tendered)}`, left, py, { width: W * 0.5 });
     py = doc.y + 2;
   }
-  if (s.change_usd > 0) { doc.text(`Change given: $${fmtMoney(s.change_usd)}`, left, py); py = doc.y + 2; }
+  if (s.change_usd - (s.change_prepaid || 0) > 0.004) { doc.text(`Change given: $${fmtMoney(s.change_usd - s.change_prepaid)}`, left, py); py = doc.y + 2; }
+  if (s.change_prepaid > 0) { doc.text(`Change credited to prepaid account: $${fmtMoney(s.change_prepaid)}`, left, py); py = doc.y + 2; }
 
   const qy = Math.max(y, py) + 16;
   doc.image(qr, left, qy, { width: 80 });

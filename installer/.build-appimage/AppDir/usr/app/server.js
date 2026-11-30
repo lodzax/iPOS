@@ -28,6 +28,12 @@ app.use(express.json({ limit: '200kb' }));
 app.use(cookieParser());
 app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 app.use('/api', api);
+// public receipt verification (the QR code on a receipt opens this); rate-limited, reveals only number/date/total/status of a receipt whose code matches
+const verifyLimiter = require('express-rate-limit')({ windowMs: 60 * 1000, limit: 60, standardHeaders: true, legacyHeaders: false, message: 'Too many attempts. Try again in a minute.' });
+app.get('/verify/:number/:code', verifyLimiter, (req, res) => {
+  const v = require('./src/verify');
+  res.set('Cache-Control', 'no-store').type('html').send(v.page(v.check(req.params.number, req.params.code)));
+});
 app.use(express.static(path.join(__dirname, 'public'), { maxAge: 0, etag: true }));
 
 // eslint-disable-next-line no-unused-vars

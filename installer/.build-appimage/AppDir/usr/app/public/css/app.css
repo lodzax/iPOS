@@ -185,3 +185,5 @@ body.pos-mode .view { max-width: none; padding: 12px; }
 .preset:hover { border-color: var(--brand); }
 .preset .sw { display: inline-flex; border-radius: 5px; overflow: hidden; border: 1px solid rgba(0,0,0,.15); } .preset .sw i { width: 14px; height: 18px; display: block; }
 .colour { display: flex; gap: 8px; margin-top: 4px; } .colour input[type=color] { width: 44px; height: 36px; padding: 2px; flex: none; cursor: pointer; } .colour input:not([type=color]) { font-family: ui-monospace, monospace; text-transform: lowercase; }
+.prepaid-change { margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--brand); border-radius: 8px; background: var(--brand-soft); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.prepaid-change.check { align-items: flex-start; }

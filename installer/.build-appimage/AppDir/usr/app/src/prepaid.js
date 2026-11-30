@@ -76,9 +76,22 @@ function spend(customerId, amountUsd, saleId, sessionId, userId) {
     .run(customerId, 'payment', -amountUsd, 'prepaid', saleId, sessionId, userId);
 }
 
-/** Voiding a sale gives back whatever it took from the prepaid balance. */
+/** Change from a sale, credited to the account instead of being handed back in cash. */
+function creditChange(customerId, amountUsd, saleId, sessionId, userId, saleNumber) {
+  db.prepare("INSERT INTO prepaid_txns(customer_id,type,amount_usd,sale_id,session_id,user_id,note) VALUES (?,?,?,?,?,?,?)")
+    .run(customerId, 'change', round2(amountUsd), saleId, sessionId, userId, `Change from sale ${saleNumber}`);
+}
+
+/** Voiding a sale gives back whatever it took from the prepaid balance, and takes back any change it credited. */
 function refundSale(sale, userId) {
   const paid = db.prepare("SELECT COALESCE(SUM(amount_usd),0) a FROM payments WHERE sale_id = ? AND method = 'prepaid'").get(sale.id).a;
+  const credited = sale.change_prepaid || 0;
+  if (credited > 0 && sale.customer_id) {
+    if (balance(sale.customer_id) + round2(paid) - credited < -0.005)
+      throw new HttpError(400, `The change from this sale ($${fmtMoney(credited)}) was credited to the customer's prepaid account and has already been spent, so the sale can no longer be voided.`);
+    db.prepare("INSERT INTO prepaid_txns(customer_id,type,amount_usd,sale_id,user_id,note) VALUES (?,?,?,?,?,?)")
+      .run(sale.customer_id, 'adjustment', -round2(credited), sale.id, userId, `Change credited by sale ${sale.number} taken back (sale voided)`);
+  }
   if (paid > 0 && sale.customer_id)
     db.prepare("INSERT INTO prepaid_txns(customer_id,type,amount_usd,sale_id,user_id,note) VALUES (?,?,?,?,?,?)")
       .run(sale.customer_id, 'refund', round2(paid), sale.id, userId, `Sale ${sale.number} voided`);
@@ -104,4 +117,4 @@ function receiptHtml(txnId, autoPrint) {
   return page({ title: 'Prepaid top-up', body, autoPrint, css: '@page{size:80mm auto;margin:0}' });
 }
 
-module.exports = { balance, account, summary, open, topup, adjust, spend, refundSale, receiptHtml };
+module.exports = { balance, account, summary, open, topup, adjust, spend, creditChange, refundSale, receiptHtml };

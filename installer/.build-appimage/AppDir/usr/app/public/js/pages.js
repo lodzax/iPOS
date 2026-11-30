@@ -82,7 +82,7 @@ async function showSale(saleId, onChange) {
     </tbody></table></div>
     <div class="grid halves">
       <div><h3>Payments</h3>${s.payments.map((p) => `<div class="list-row"><span>${esc(methodOf(p.method).label)}${p.reference ? ` <span class="muted small">${esc(p.reference)}</span>` : ''}${p.phone ? ` <span class="muted small">${esc(p.phone)}</span>` : ''}</span><b>${fmt.cur(p.tendered, p.currency)}</b></div>`).join('')}
-        ${s.change_usd > 0 ? `<div class="list-row"><span>Change given</span><b>${fmt.money(s.change_usd)}</b></div>` : ''}</div>
+        ${s.change_usd - (s.change_prepaid || 0) > 0.004 ? `<div class="list-row"><span>Change given</span><b>${fmt.money(s.change_usd - s.change_prepaid)}</b></div>` : ''}${s.change_prepaid > 0 ? `<div class="list-row"><span>Change to prepaid account</span><b>${fmt.money(s.change_prepaid)}</b></div>` : ''}</div>
       <div><div class="list-row"><span>Subtotal</span><b>${fmt.money(s.subtotal)}</b></div><div class="list-row"><span>Discount</span><b>-${fmt.money(s.discount)}</b></div>
         <div class="list-row"><span>VAT included</span><b>${fmt.money(s.tax)}</b></div><div class="list-row"><span>Total (USD)</span><b>${fmt.money(s.total)}</b></div>
         ${Object.entries(s.rates || { ZAR: s.zar_rate }).filter(([code]) => code !== 'USD').map(([code, r]) => `<div class="list-row"><span>Total (${esc(code)} @ ${fmt.num(r)})</span><b>${esc((curOf(code) || { symbol: code }).symbol)} ${fmt.plain(s.total * r)}</b></div>`).join('')}</div>
@@ -430,7 +430,7 @@ const contactFields = [
 crudPage({
   key: 'customers', title: 'Customers', icon: '☺', group: 'People', perm: 'customers.view', writePerm: 'customers.manage', delPerm: 'customers.delete', endpoint: 'customers', dataset: 'customers', singular: 'customer',
   search: 'Search name, phone, email, TIN…', filters: [{ param: 'active', label: 'State', options: STATUS.active }, { param: 'prepaid', label: 'Prepaid', options: [{ value: '1', label: 'Has prepaid account' }, { value: '0', label: 'No prepaid account' }] }],
-  fields: [{ name: 'name', label: 'Name', required: true, full: true }, ...contactFields, { name: 'vat_number', label: 'VAT number' }, { name: 'notes', label: 'Notes', type: 'textarea', full: true, rows: 2 }, { name: 'active', label: 'Active', type: 'checkbox', full: true }],
+  fields: [{ name: 'name', label: 'Name', required: true, full: true }, { name: 'national_id', label: 'National ID / Passport No.' }, ...contactFields, { name: 'vat_number', label: 'VAT number' }, { name: 'notes', label: 'Notes', type: 'textarea', full: true, rows: 2 }, { name: 'active', label: 'Active', type: 'checkbox', full: true }],
   cell: { name: (v) => `<b>${esc(v)}</b>`, prepaid_balance: (v) => (v === null || v === undefined ? '<span class="muted">—</span>' : `<b>${fmt.money(v)}</b>`) },
   extraActions: (r) => btn('sales', 'Sales') + (has('prepaid.view') ? (r.has_prepaid ? btn('statement', 'Prepaid') + (has('prepaid.topup') ? btn('topup', 'Top up', 'primary') : '') : has('prepaid.topup') && r.active ? btn('open', 'Open prepaid') : '') : ''),
 });
@@ -503,7 +503,7 @@ async function prepaidStatement(c, table) {
     ${has('prepaid.adjust') ? '<button class="btn small" id="padj">Adjust balance…</button>' : ''}</div></div><div id="h"></div>` });
   const t = new DataTable($('#h', m.body), {
     dataset: 'prepaid_transactions', params: { customer_id: c.id }, pdf: true,
-    filters: [{ param: 'type', label: 'Type', options: ['topup', 'payment', 'refund', 'adjustment'].map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })) }, ...dateFilters()],
+    filters: [{ param: 'type', label: 'Type', options: ['topup', 'payment', 'refund', 'adjustment', 'change'].map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })) }, ...dateFilters()],
     cell: { amount_usd: (v) => `<b style="color:var(--${v < 0 ? 'bad' : 'ok'})">${v > 0 ? '+' : ''}${fmt.money(v)}</b>` },
   });
   const adj = $('#padj', m.body);
@@ -1042,7 +1042,8 @@ PAGES.settings = {
         <div class="full">${f('business_name', 'Business name', 'text', 'required')}</div><div class="full">${f('business_address', 'Address')}</div>
         ${f('business_phone', 'Phone')}${f('business_email', 'Email')}
         ${f('business_tin', 'TIN (ZIMRA Tax Identification No.)')}${f('business_vat', 'VAT registration number')}
-        <div class="full">${f('receipt_footer', 'Receipt footer message')}</div></div></div>
+        <div class="full">${f('receipt_footer', 'Receipt footer message')}</div>
+        <div class="full">${f('public_url', 'Public web address (for the receipt QR code)', 'url', 'placeholder="e.g. https://pos.example.com — leave blank to use this address"')}<div class="help">The QR code on every receipt opens a verification page at this address. Customers scan it with their phone, so it must be reachable from outside your shop network (a server on a private address like 192.168.x.x only works on that network). The printed code can also be checked by the business.</div></div></div></div>
       <div class="card"><h2>Currency, tax &amp; controls</h2><div class="form-grid" style="margin-top:12px">
         ${f('vat_rate', 'Default VAT rate %', 'number', 'step="0.01" min="0" max="100"')}
         ${f('max_cashier_discount_pct', 'Max discount % (users without the unlimited-discount permission)', 'number', 'step="0.01" min="0" max="100"')}
