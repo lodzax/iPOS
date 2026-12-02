@@ -196,3 +196,22 @@ tr.voided td { text-decoration: line-through; color: var(--muted); } tr.voided t
 .verify-bad { background: var(--bad-bg); color: var(--bad); border-radius: 8px; padding: 10px 14px; }
 .approval { border: 1px dashed var(--brand); background: var(--brand-soft); border-radius: 8px; padding: 10px 12px; }
 .reason { display: inline-block; max-width: 280px; white-space: normal; }
+
+/* kitchen board */
+.kboard { display: grid; grid-template-columns: repeat(4, minmax(220px, 1fr)); gap: 12px; align-items: start; overflow-x: auto; }
+.kcol { background: var(--soft); border-radius: 10px; padding: 10px; min-height: 160px; min-width: 220px; }
+.kcol h3 { display: flex; justify-content: space-between; align-items: center; margin: 0 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .05em; }
+.kcol.pending h3 { color: var(--warn); } .kcol.processing h3 { color: var(--info); } .kcol.ready h3 { color: var(--ok); } .kcol.partial h3 { color: var(--brand); }
+.korder { background: var(--panel); border: 1px solid var(--line); border-left: 5px solid var(--muted); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+.korder.pending { border-left-color: var(--warn); } .korder.processing { border-left-color: var(--info); } .korder.ready { border-left-color: var(--ok); } .korder.partial { border-left-color: var(--brand); }
+.korder.fresh { animation: kflash 1.6s ease-out 2; }
+@keyframes kflash { 0% { box-shadow: 0 0 0 0 var(--warn); } 100% { box-shadow: 0 0 0 14px transparent; } }
+.kh { display: flex; justify-content: space-between; align-items: baseline; font-size: 17px; }
+.age { font-size: 12px; font-weight: 700; color: var(--muted); } .age.warn { color: var(--warn); } .age.bad { color: var(--bad); }
+.kitems { list-style: none; margin: 8px 0; padding: 0; font-size: 15px; } .kitems li { padding: 2px 0; } .kitems li.got { text-decoration: line-through; color: var(--muted); }
+.kacts { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; } .kacts .btn { flex: 1 1 auto; }
+.kempty { padding: 14px 4px; text-align: center; }
+.kdone { margin-top: 16px; } .kdone summary { cursor: pointer; font-weight: 600; margin-bottom: 8px; }
+.badge.pending { background: var(--warn-bg); color: var(--warn); } .badge.processing { background: var(--info-bg); color: var(--info); }
+.badge.ready { background: var(--ok-bg); color: var(--ok); } .badge.collected { background: var(--ok-bg); color: var(--ok); }
+tr.done td { color: var(--muted); }

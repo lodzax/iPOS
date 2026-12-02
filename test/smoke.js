@@ -450,6 +450,49 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   const vx = await call('GET', '/api/data/voided_sales/xlsx', null, { raw: true }); assert.strictEqual(vx.status, 200);
   await login('till1', 'Cashier#123'); assert.strictEqual((await ok('GET', '/api/data/voided_sales')).total, 0);   // a cashier sees only their own voided sales
   await login('admin', 'Admin#12345'); step('voided sales list: session, cashier, reason, voided-by; filters, PDF/xlsx; cashiers see only their own');
+  // kitchen orders: Pending -> Processing -> Ready -> (Partially) Collected
+  await login('admin', 'Admin#12345');
+  await ok('POST', '/api/users', { username: 'chef1', full_name: 'Chef One', role: 'kitchen', password: 'Kitchen#123' });
+  const kSale = await ok('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 2 }, { product_id: p2.id, qty: 1 }], payments: [{ method: 'cash_usd', amount: 50 }] });
+  assert.match(kSale.order_number, /^K-\d{6}$/); assert.ok((await call('GET', `/api/sales/${kSale.id}/receipt.html`)).data.includes(`Order #</span><span>${kSale.order_number}`));
+  const kb0 = await ok('GET', '/api/kitchen/orders'); const kOrder = kb0.open.find((o) => o.number === kSale.order_number);
+  assert.strictEqual(kOrder.status, 'pending'); assert.strictEqual(kOrder.label, 'Pending'); assert.strictEqual(kOrder.items.length, 2);
+  const [kiA, kiB] = kOrder.items;   // A: qty 2, B: qty 1
+  await login('chef1', 'Kitchen#123');
+  assert.ok((await ok('GET', '/api/kitchen/orders')).open.some((o) => o.id === kOrder.id));
+  await fail('POST', `/api/kitchen/orders/${kOrder.id}/collect`, { all: true }, 403); await fail('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_usd', amount: 50 }] }, 403);
+  await fail('GET', '/api/data/sales', null, 403);
+  await fail('POST', `/api/kitchen/orders/${kOrder.id}/status`, { status: 'ready' }, 409);   // must be Processing first
+  await fail('POST', `/api/kitchen/orders/${kOrder.id}/status`, { status: 'collected' }, 409);
+  assert.strictEqual((await ok('POST', `/api/kitchen/orders/${kOrder.id}/status`, { status: 'processing' })).status, 'processing');
+  await fail('POST', `/api/kitchen/orders/${kOrder.id}/status`, { status: 'processing' }, 409);
+  await login('till1', 'Cashier#123');
+  await fail('POST', `/api/kitchen/orders/${kOrder.id}/status`, { status: 'ready' }, 403);   // cashiers do not process
+  await fail('POST', `/api/kitchen/orders/${kOrder.id}/collect`, { all: true }, 409);   // not ready yet
+  await login('chef1', 'Kitchen#123');
+  const readyO = await ok('POST', `/api/kitchen/orders/${kOrder.id}/status`, { status: 'ready' }); assert.strictEqual(readyO.label, 'Ready for Collection'); assert.strictEqual(readyO.ready_by_name, 'Chef One');
+  await login('till1', 'Cashier#123');
+  await fail('POST', `/api/kitchen/orders/${kOrder.id}/collect`, { items: [] }, 400); await fail('POST', `/api/kitchen/orders/${kOrder.id}/collect`, { items: [{ id: kiA.id, qty: 5 }] }, 400); await fail('POST', `/api/kitchen/orders/${kOrder.id}/collect`, { items: [{ id: 99999 }] }, 400);
+  const part1 = await ok('POST', `/api/kitchen/orders/${kOrder.id}/collect`, { items: [{ id: kiA.id, qty: 1 }] });
+  assert.strictEqual(part1.status, 'partial'); assert.strictEqual(part1.label, 'Partially Collected'); assert.strictEqual(part1.items.find((x) => x.id === kiA.id).collected_qty, 1);
+  const part2 = await ok('POST', `/api/kitchen/orders/${kOrder.id}/collect`, { items: [{ id: kiB.id }] }); assert.strictEqual(part2.status, 'partial');   // item A still has 1 outstanding
+  const fullO = await ok('POST', `/api/kitchen/orders/${kOrder.id}/collect`, { all: true }); assert.strictEqual(fullO.status, 'collected'); assert.strictEqual(fullO.label, 'Fully Collected'); assert.ok(fullO.items.every((x) => x.collected_qty === x.qty)); assert.strictEqual(fullO.collected_by_name, 'Till One');
+  await fail('POST', `/api/kitchen/orders/${kOrder.id}/collect`, { all: true }, 409);
+  const hist = await ok('GET', `/api/kitchen/orders/${kOrder.id}`); assert.deepStrictEqual(hist.events.map((e) => e.status), ['pending', 'processing', 'ready', 'partial', 'partial', 'collected']); assert.ok(hist.events.some((e) => /Collected: .* x1/.test(e.note || '')));
+  assert.ok((await ok('GET', '/api/kitchen/orders')).done.some((o) => o.id === kOrder.id)); step('kitchen order flow: kitchen staff process it, the cashier collects it fully or in parts');
+  await login('admin', 'Admin#12345');
+  const vSale = await ok('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_usd', amount: 50 }] });
+  await ok('POST', `/api/sales/${vSale.id}/void`, { reason: 'kitchen test' });
+  assert.strictEqual((await ok('GET', `/api/data/kitchen_orders?q=${vSale.order_number}`)).rows[0].status, 'cancelled');   // voiding cancels the order
+  const pSale = await ok('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 2 }], payments: [{ method: 'cash_usd', amount: 50 }] });
+  const pOrder = (await ok('GET', '/api/kitchen/orders')).open.find((o) => o.number === pSale.order_number);
+  await ok('POST', `/api/kitchen/orders/${pOrder.id}/status`, { status: 'processing' }); await ok('POST', `/api/kitchen/orders/${pOrder.id}/status`, { status: 'ready' });
+  await ok('POST', `/api/kitchen/orders/${pOrder.id}/collect`, { items: [{ id: pOrder.items[0].id, qty: 1 }] });
+  const blockedV = await fail('POST', `/api/sales/${pSale.id}/void`, { reason: 'x' }, 400); assert.match(blockedV.error, /partly collected/);
+  const kdata = await ok('GET', '/api/data/kitchen_orders?limit=50'); assert.ok(kdata.rows.some((r) => r.status_label === 'Partially Collected') && kdata.rows.some((r) => r.status_label === 'Fully Collected') && kdata.rows.some((r) => r.status_label === 'Cancelled'));
+  for (const f of ['pdf', 'xlsx']) assert.strictEqual((await call('GET', `/api/data/kitchen_orders/${f}`, null, { raw: true })).status, 200);
+  await ok('PUT', '/api/settings', { kitchen_enabled: '0' }); const offSale = await ok('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_usd', amount: 50 }] }); assert.strictEqual(offSale.order_number, null);
+  await ok('PUT', '/api/settings', { kitchen_enabled: '1' }); step('voiding cancels an order (refused once part was collected); order list/report; kitchen orders can be switched off');
   await fail('PUT', `/api/users/${adm.id}/permissions`, { overrides: { 'pos.sell': 'deny' } }, 400); step('administrators cannot be restricted');
 
   console.log(`\nAll ${n} checks passed.`);

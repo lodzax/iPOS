@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS users (
   username TEXT NOT NULL UNIQUE COLLATE NOCASE,
   full_name TEXT NOT NULL,
   password_hash TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('admin','manager','cashier','stock_controller')),
+  role TEXT NOT NULL CHECK (role IN ('admin','manager','cashier','stock_controller','kitchen')),
   active INTEGER NOT NULL DEFAULT 1,
   must_change INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (${NOW})
@@ -255,14 +255,44 @@ for (const [tbl, col, ddl] of [['sales', 'change_prepaid', 'REAL NOT NULL DEFAUL
 
 db.exec('CREATE INDEX IF NOT EXISTS idx_sales_verify_code ON sales(verify_code)');
 
+// ---- kitchen orders: one per sale; items track how much of each has been collected
+db.exec(`
+CREATE TABLE IF NOT EXISTS kitchen_orders (
+  id INTEGER PRIMARY KEY,
+  number TEXT NOT NULL UNIQUE,
+  sale_id INTEGER NOT NULL UNIQUE REFERENCES sales(id),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','ready','partial','collected','cancelled')),
+  created_at TEXT NOT NULL DEFAULT (${NOW}),
+  processing_at TEXT, processing_by INTEGER REFERENCES users(id),
+  ready_at TEXT, ready_by INTEGER REFERENCES users(id),
+  collected_at TEXT, collected_by INTEGER REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_kitchen_status ON kitchen_orders(status);
+CREATE TABLE IF NOT EXISTS kitchen_order_items (
+  id INTEGER PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES kitchen_orders(id) ON DELETE CASCADE,
+  sale_item_id INTEGER REFERENCES sale_items(id),
+  sku TEXT, name TEXT NOT NULL,
+  qty REAL NOT NULL, collected_qty REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_kitchen_items_order ON kitchen_order_items(order_id);
+CREATE TABLE IF NOT EXISTS kitchen_events (
+  id INTEGER PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES kitchen_orders(id) ON DELETE CASCADE,
+  status TEXT NOT NULL, user_id INTEGER REFERENCES users(id), note TEXT,
+  at TEXT NOT NULL DEFAULT (${NOW})
+);
+CREATE INDEX IF NOT EXISTS idx_kitchen_events_order ON kitchen_events(order_id);
+`);
+
 // users.role used to allow only admin/manager/cashier; rebuild the table (same data) so the Stock Controller role fits.
-if (!db.prepare("SELECT sql FROM sqlite_master WHERE name = 'users'").get().sql.includes('stock_controller')) {
+if (!db.prepare("SELECT sql FROM sqlite_master WHERE name = 'users'").get().sql.includes("'kitchen'")) {
   db.pragma('foreign_keys = OFF');
   try {
     db.transaction(() => {
       db.exec(`CREATE TABLE users_new (
         id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, full_name TEXT NOT NULL, password_hash TEXT NOT NULL,
-        role TEXT NOT NULL CHECK (role IN ('admin','manager','cashier','stock_controller')),
+        role TEXT NOT NULL CHECK (role IN ('admin','manager','cashier','stock_controller','kitchen')),
         active INTEGER NOT NULL DEFAULT 1, must_change INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (${NOW}));
         INSERT INTO users_new(id,username,full_name,password_hash,role,active,must_change,created_at)
           SELECT id,username,full_name,password_hash,role,active,must_change,created_at FROM users;
@@ -280,6 +310,7 @@ const DEFAULT_SETTINGS = {
   business_tin: '',
   business_vat: '',
   zar_rate: '18.50',
+  kitchen_enabled: '1',     // every sale also becomes a kitchen order
   public_url: '',           // optional address for receipt QR codes, e.g. https://pos.example.com
   theme_brand: '#972828',   // maroon
   theme_bg: '#f6efdc',      // cream

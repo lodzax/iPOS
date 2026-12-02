@@ -49,6 +49,11 @@ const GROUPS = [
     ['dashboard.financials', 'See profit and stock value on the dashboard', 1, 0, 0],
     ['reports.view', 'Open the Reports page and financial/stock reports', 1, 0, 1],
   ]],
+  ['Kitchen & orders', [
+    ['kitchen.view', 'See the Kitchen page and its orders', 1, 1, 0],
+    ['kitchen.process', 'Mark orders Processing and Ready for Collection', 1, 0, 0],
+    ['kitchen.collect', 'Record what a customer collected (fully or partly)', 1, 1, 0],
+  ]],
   ['Administration (administrators only)', [
     ['users.manage', 'Manage users', 0, 0, 0, true],
     ['settings.manage', 'Change system settings', 0, 0, 0, true],
@@ -56,12 +61,13 @@ const GROUPS = [
   ]],
 ];
 
-const CATALOGUE = GROUPS.flatMap(([group, items]) => items.map(([key, label, m, c, sc, locked]) => ({ key, label, group, manager: !!m, cashier: !!c, stock_controller: !!sc, locked: !!locked })));
+const KITCHEN_DEFAULTS = ['kitchen.view', 'kitchen.process'];   // kitchen staff: see and process orders, nothing else
+const CATALOGUE = GROUPS.flatMap(([group, items]) => items.map(([key, label, m, c, sc, locked]) => ({ key, label, group, manager: !!m, cashier: !!c, stock_controller: !!sc, kitchen: KITCHEN_DEFAULTS.includes(key), locked: !!locked })));
 const KEYS = new Set(CATALOGUE.map((p) => p.key));
 const ASSIGNABLE = new Set(CATALOGUE.filter((p) => !p.locked).map((p) => p.key));
-const ROLES = ['manager', 'cashier', 'stock_controller']; // editable roles; admin is implicit
-const LATE_PERMS = ['pricelists.approve', 'receipts.verify', 'prepaid.view', 'prepaid.topup', 'prepaid.pay', 'prepaid.adjust'];
-const ROLE_LABELS = { admin: 'Administrator', manager: 'Manager', cashier: 'Cashier', stock_controller: 'Stock Controller' };
+const ROLES = ['manager', 'cashier', 'stock_controller', 'kitchen']; // editable roles; admin is implicit
+const LATE_PERMS = ['kitchen.view', 'kitchen.process', 'kitchen.collect', 'pricelists.approve', 'receipts.verify', 'prepaid.view', 'prepaid.topup', 'prepaid.pay', 'prepaid.adjust'];
+const ROLE_LABELS = { admin: 'Administrator', manager: 'Manager', cashier: 'Cashier', stock_controller: 'Stock Controller', kitchen: 'Kitchen Staff' };
 
 function defaultsFor(role) { return CATALOGUE.filter((p) => !p.locked && p[role]).map((p) => p.key); }
 

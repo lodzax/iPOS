@@ -19,7 +19,7 @@ Optional demo data (products, customers, suppliers, two weeks of sales and demo 
 
 ```bash
 npm run seed         # only on an empty database; change the passwords afterwards
-npm test             # 87 end-to-end API checks on a throw-away database
+npm test             # 89 end-to-end API checks on a throw-away database
 ```
 
 | Variable | Default | Purpose |
@@ -105,3 +105,15 @@ When opening a POS session the cashier can choose a **price list**. The default 
 ## Voided Sales
 
 The **Voided Sales** page (Sales menu) lists every voided sale with its **POS session ID** (and the Z number once the session is closed), the **cashier**, customer, items, total, the **reason**, who voided it and when. Search by sale, session, cashier, customer or reason; filter by cashier (managers) and date voided; open **Details** for the full receipt view or print a copy. It is also a report (PDF and Excel). Cashiers see only their own voided sales; users with "view all users' sales" see everyone's.
+
+## Kitchen orders
+
+Every sale also creates a **kitchen order** (switch this off with *Settings → Send every sale to the Kitchen as an order*; only sales made while it is on become orders). The **Kitchen** page (Sales menu) is a board that refreshes every 5 seconds and beeps when a new order arrives:
+
+`Pending` → `Processing` → `Ready for Collection` → `Partially Collected` → `Fully Collected`
+
+- **Kitchen staff** (new role *Kitchen Staff*, permission `kitchen.process`) press *Start processing*, then *Mark ready for collection*.
+- **Cashiers** (`kitchen.collect`) press **Fully collected** when the customer has taken everything, or **Partial collection…** to tick the items (and quantities) the customer is taking now; the order becomes **Partially Collected** until the rest is collected, then **Fully Collected**. Orders can be collected only once they are Ready for Collection.
+- The receipt shows the **Order #**; each order keeps a history of who did what and when, and *All orders* lists them with filters (also a PDF/Excel report).
+- Voiding a sale cancels its order, unless the customer has already collected some of it (then the void is refused).
+- Existing sales from before this version have no orders. Kitchen Staff users are taken straight to the Kitchen page when they sign in.

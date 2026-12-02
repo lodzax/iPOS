@@ -14,7 +14,7 @@ const fmt = {
   cur: (n, code) => (!code || code === 'USD' ? fmt.money(n) : `${symOf(code)} ${fmt.plain(n)}`),
   dt: (s) => (s ? String(s).slice(0, 16) : ''),
 };
-const ROLE_LABEL = { admin: 'Administrator', manager: 'Manager', cashier: 'Cashier', stock_controller: 'Stock Controller' };
+const ROLE_LABEL = { admin: 'Administrator', manager: 'Manager', cashier: 'Cashier', stock_controller: 'Stock Controller', kitchen: 'Kitchen Staff' };
 const roleName = (r) => ROLE_LABEL[r] || String(r).replace(/_/g, ' ');
 const session = { user: null, settings: {}, currencies: [] };   // currencies: every currency; USD is the base (rate 1)
 const curActive = () => session.currencies.filter((c) => c.active);

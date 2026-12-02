@@ -6,6 +6,8 @@ const bcrypt = require('bcryptjs');
 const { db, moveStock, nextNumber } = require('./db');
 const { createSale } = require('./sales');
 const { computeReport, closeSession } = require('./session');
+// the demo's past sales are history: do not turn them into open kitchen orders
+db.prepare("UPDATE settings SET value = '0' WHERE key = 'kitchen_enabled'").run();
 
 if (db.prepare('SELECT COUNT(*) c FROM products').get().c > 0) {
   console.log('Database already contains products; refusing to seed.');
@@ -103,4 +105,5 @@ for (let day = 13; day >= 0; day--) {
   closeSession(sid, { counted }, null,
     { reason: 'manual', at: db.prepare(`SELECT datetime(date('now','localtime','-${day} day'), '+19 hours') t`).get().t });
 }
+db.prepare("UPDATE settings SET value = '1' WHERE key = 'kitchen_enabled'").run();
 console.log('Demo data loaded.\n  admin/admin123   manager/manager123   cashier/cashier123\nChange these passwords before real use.');

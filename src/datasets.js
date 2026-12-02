@@ -182,6 +182,25 @@ const datasets = {
       { key: 'status', label: 'Status', type: 'status', w: 0.9 },
     ],
   },
+  kitchen_orders: {
+    title: 'Kitchen Orders', perm: 'kitchen.view', orderBy: 'id', orderDir: 'DESC',
+    sql: `SELECT k.id, k.number, s.number AS sale, k.created_at, k.status,
+                 CASE k.status WHEN 'pending' THEN 'Pending' WHEN 'processing' THEN 'Processing' WHEN 'ready' THEN 'Ready for Collection'
+                               WHEN 'partial' THEN 'Partially Collected' WHEN 'collected' THEN 'Fully Collected' ELSE 'Cancelled' END AS status_label,
+                 COALESCE(c.name, 'Walk-in') AS customer, u.full_name AS cashier,
+                 (SELECT COUNT(*) FROM kitchen_order_items i WHERE i.order_id = k.id) AS items,
+                 pu.full_name AS processed_by, k.processing_at, ru.full_name AS ready_by, k.ready_at, cu.full_name AS collected_by, k.collected_at
+          FROM kitchen_orders k JOIN sales s ON s.id = k.sale_id JOIN users u ON u.id = s.user_id LEFT JOIN customers c ON c.id = s.customer_id
+          LEFT JOIN users pu ON pu.id = k.processing_by LEFT JOIN users ru ON ru.id = k.ready_by LEFT JOIN users cu ON cu.id = k.collected_by`,
+    search: ['number', 'sale', 'customer', 'cashier', 'processed_by', 'ready_by', 'collected_by'],
+    filters: { status: (v) => ['status = ?', v], ...dateFilters('created_at') },
+    columns: [
+      { key: 'number', label: 'Order #', w: 1 }, { key: 'sale', label: 'Sale #', w: 1 }, { key: 'created_at', label: 'Placed', type: 'datetime', w: 1.4 },
+      { key: 'status_label', label: 'Status', w: 1.3 }, { key: 'customer', label: 'Customer', w: 1.3 }, { key: 'cashier', label: 'Cashier', w: 1.1 },
+      { key: 'items', label: 'Items', type: 'int', w: 0.6 }, { key: 'processed_by', label: 'Processed by', w: 1.1 }, { key: 'ready_at', label: 'Ready at', type: 'datetime', w: 1.4 },
+      { key: 'collected_by', label: 'Collected by', w: 1.1 }, { key: 'collected_at', label: 'Collected at', type: 'datetime', w: 1.4 },
+    ],
+  },
   voided_sales: {
     title: 'Voided Sales', perm: 'sales.view', orderBy: 'voided_at', orderDir: 'DESC',
     sql: `SELECT s.id, s.number, s.created_at, s.session_id, CAST(s.session_id AS TEXT) AS session_ref, z.z_number,

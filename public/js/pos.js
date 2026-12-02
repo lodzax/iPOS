@@ -432,7 +432,7 @@ async function posScreen(view, sess) {
       const totalIn = foreign ? round2(res.total * res.rate) : res.total;
       const cashChange = round2(res.change_usd - (res.change_prepaid || 0));
       const body = document.createElement('div');
-      body.innerHTML = `<div class="change-box"><div>Sale ${esc(res.number)} complete</div><div class="big">${fmt.cur(totalIn, cc)}</div>${foreign ? `<div class="muted small">${fmt.money(res.total)} USD @ 1 USD = ${fmt.num(res.rate)} ${esc(cc)}</div>` : ''}</div>
+      body.innerHTML = `<div class="change-box"><div>Sale ${esc(res.number)} complete${res.order_number ? ` · sent to the kitchen as <b>${esc(res.order_number)}</b>` : ''}</div><div class="big">${fmt.cur(totalIn, cc)}</div>${foreign ? `<div class="muted small">${fmt.money(res.total)} USD @ 1 USD = ${fmt.num(res.rate)} ${esc(cc)}</div>` : ''}</div>
         ${res.change_prepaid > 0 ? `<div class="pay-summary"><div class="row"><span>Change credited to prepaid account</span><span class="big">${fmt.money(res.change_prepaid)}</span></div><div class="row muted"><span>${esc(S.customer ? S.customer.name : '')} — new balance</span><b>${fmt.money(res.prepaid_balance)}</b></div></div>` : ''}
         ${cashChange > 0.004 ? `<div class="pay-summary"><div class="row"><span>Change to give (${esc(cc)})</span><span class="big">${fmt.cur(res.change_amount, cc)}</span></div>${foreign ? `<div class="row muted"><span>USD value</span><b>${fmt.money(cashChange)}</b></div>` : ''}</div>` : ''}
         <div class="grid halves" style="margin-top:14px">
