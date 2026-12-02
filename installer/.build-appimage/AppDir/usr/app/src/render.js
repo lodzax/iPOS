@@ -30,6 +30,7 @@ async function receiptHtml(s, autoPrint, origin, copy) {
       ${st.business_tin ? 'TIN: ' + esc(st.business_tin) + '<br>' : ''}${st.business_vat ? 'VAT No: ' + esc(st.business_vat) : ''}</div>
     <hr><div class="c b">${copy ? '*** COPY *** ' : ''}SALES RECEIPT${s.status === 'voided' ? ' — VOIDED' : ''}</div>
     <div class="r"><span>Receipt #</span><span>${esc(s.number)}</span></div>
+    ${s.order_number ? `<div class="r b"><span>Order #</span><span>${esc(s.order_number)}</span></div>` : ''}
     <div class="r"><span>Date</span><span>${esc(s.created_at)}</span></div>
     <div class="r"><span>Cashier</span><span>${esc(s.cashier)}</span></div>
     ${s.customer_name ? `<div class="r"><span>Customer</span><span>${esc(s.customer_name)}</span></div>` : ''}

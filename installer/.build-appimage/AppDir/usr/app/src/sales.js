@@ -7,6 +7,7 @@ const { can } = require('./perms');
 const cur = require('./currency');
 const prepaid = require('./prepaid');
 const verify = require('./verify');
+const kitchen = require('./kitchen');
 
 /** Everything needed to print a receipt / invoice for a sale. */
 function loadSale(id) {
@@ -21,6 +22,7 @@ function loadSale(id) {
   s.settings = getSettings();
   s.rates = cur.saleRates(s);
   s.currency = s.currency || 'USD';
+  s.order_number = kitchen.orderNumberForSale(id);
   s.currencies = Object.fromEntries(cur.list().map((c) => [c.code, c.symbol]));
   s.vat = {};
   for (const i of s.items) {
@@ -147,9 +149,10 @@ function createSale(body, user) {
     }
     const insPay = db.prepare('INSERT INTO payments(sale_id,method,currency,tendered,rate,amount_usd,reference,phone) VALUES (?,?,?,?,?,?,?,?)');
     for (const p of pays) insPay.run(saleId, p.method, p.currency, p.tendered, p.rate, p.amount_usd, p.reference, p.phone);
+    const order = kitchen.enabled() ? kitchen.createForSale(saleId, user.id) : null;
     if (prepaidUsd > 0) prepaid.spend(customerId, prepaidUsd, saleId, session.id, user.id);
     if (toPrepaid) prepaid.creditChange(customerId, change, saleId, session.id, user.id, number);
-    return { id: Number(saleId), number, total, change_usd: change, change_prepaid: toPrepaid ? change : 0, currency: saleCurrency, rate: rates[saleCurrency], change_amount: changeAmount, prepaid_balance: customerId && prepaid.account(customerId) ? prepaid.balance(customerId) : null };
+    return { id: Number(saleId), number, order_number: order ? order.number : null, total, change_usd: change, change_prepaid: toPrepaid ? change : 0, currency: saleCurrency, rate: rates[saleCurrency], change_amount: changeAmount, prepaid_balance: customerId && prepaid.account(customerId) ? prepaid.balance(customerId) : null };
   })();
 }
 
@@ -163,6 +166,7 @@ function voidSale(id, reason, user) {
     if (s.session_id && db.prepare("SELECT status FROM pos_sessions WHERE id = ?").get(s.session_id).status === 'closed')
       throw new HttpError(400, 'This sale belongs to a closed session whose Z report has been issued, so it can no longer be voided.');
     if (!reason || !String(reason).trim()) throw new HttpError(400, 'A reason is required');
+    kitchen.onVoid(id, user.id);   // cancels the kitchen order; refuses if the customer already took some of it
     db.prepare("UPDATE sales SET status='voided', void_reason=?, voided_by=?, voided_at=datetime('now','localtime') WHERE id=?").run(String(reason).trim().slice(0, 300), user.id, id);
     for (const i of db.prepare('SELECT * FROM sale_items WHERE sale_id = ?').all(id))
       moveStock({ productId: i.product_id, type: 'void', qty: i.qty, reference: s.number, note: 'Sale voided', userId: user.id });

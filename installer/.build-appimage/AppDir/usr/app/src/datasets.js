@@ -182,6 +182,45 @@ const datasets = {
       { key: 'status', label: 'Status', type: 'status', w: 0.9 },
     ],
   },
+  kitchen_orders: {
+    title: 'Kitchen Orders', perm: 'kitchen.view', orderBy: 'id', orderDir: 'DESC',
+    sql: `SELECT k.id, k.number, s.number AS sale, k.created_at, k.status,
+                 CASE k.status WHEN 'pending' THEN 'Pending' WHEN 'processing' THEN 'Processing' WHEN 'ready' THEN 'Ready for Collection'
+                               WHEN 'partial' THEN 'Partially Collected' WHEN 'collected' THEN 'Fully Collected' ELSE 'Cancelled' END AS status_label,
+                 COALESCE(c.name, 'Walk-in') AS customer, u.full_name AS cashier,
+                 (SELECT COUNT(*) FROM kitchen_order_items i WHERE i.order_id = k.id) AS items,
+                 pu.full_name AS processed_by, k.processing_at, ru.full_name AS ready_by, k.ready_at, cu.full_name AS collected_by, k.collected_at
+          FROM kitchen_orders k JOIN sales s ON s.id = k.sale_id JOIN users u ON u.id = s.user_id LEFT JOIN customers c ON c.id = s.customer_id
+          LEFT JOIN users pu ON pu.id = k.processing_by LEFT JOIN users ru ON ru.id = k.ready_by LEFT JOIN users cu ON cu.id = k.collected_by`,
+    search: ['number', 'sale', 'customer', 'cashier', 'processed_by', 'ready_by', 'collected_by'],
+    filters: { status: (v) => ['status = ?', v], ...dateFilters('created_at') },
+    columns: [
+      { key: 'number', label: 'Order #', w: 1 }, { key: 'sale', label: 'Sale #', w: 1 }, { key: 'created_at', label: 'Placed', type: 'datetime', w: 1.4 },
+      { key: 'status_label', label: 'Status', w: 1.3 }, { key: 'customer', label: 'Customer', w: 1.3 }, { key: 'cashier', label: 'Cashier', w: 1.1 },
+      { key: 'items', label: 'Items', type: 'int', w: 0.6 }, { key: 'processed_by', label: 'Processed by', w: 1.1 }, { key: 'ready_at', label: 'Ready at', type: 'datetime', w: 1.4 },
+      { key: 'collected_by', label: 'Collected by', w: 1.1 }, { key: 'collected_at', label: 'Collected at', type: 'datetime', w: 1.4 },
+    ],
+  },
+  voided_sales: {
+    title: 'Voided Sales', perm: 'sales.view', orderBy: 'voided_at', orderDir: 'DESC',
+    sql: `SELECT s.id, s.number, s.created_at, s.session_id, CAST(s.session_id AS TEXT) AS session_ref, z.z_number,
+                 u.full_name AS cashier, s.user_id, COALESCE(c.name, 'Walk-in') AS customer,
+                 (SELECT COUNT(*) FROM sale_items i WHERE i.sale_id = s.id) AS items, s.total,
+                 s.void_reason, vu.full_name AS voided_by, s.voided_at
+          FROM sales s JOIN users u ON u.id = s.user_id LEFT JOIN customers c ON c.id = s.customer_id
+          LEFT JOIN users vu ON vu.id = s.voided_by LEFT JOIN pos_sessions z ON z.id = s.session_id
+          WHERE s.status = 'voided'`,
+    search: ['number', 'cashier', 'customer', 'void_reason', 'voided_by', 'session_ref', 'z_number'],
+    filters: { user_id: (v) => ['user_id = ?', v], session_id: (v) => ['session_id = ?', v], ...dateFilters('voided_at') },
+    cashierScope: 'user_id', scopeAll: 'sales.view_all',
+    columns: [
+      { key: 'number', label: 'Sale #', w: 1.1 }, { key: 'created_at', label: 'Sold', type: 'datetime', w: 1.5 },
+      { key: 'session_id', label: 'Session ID', type: 'int', w: 0.8 }, { key: 'cashier', label: 'Cashier', w: 1.3 },
+      { key: 'customer', label: 'Customer', w: 1.3 }, { key: 'items', label: 'Items', type: 'int', w: 0.6 },
+      { key: 'total', label: 'Total', type: 'money', w: 0.9, sum: true }, { key: 'void_reason', label: 'Reason', w: 1.8 },
+      { key: 'voided_by', label: 'Voided by', w: 1.2 }, { key: 'voided_at', label: 'Voided at', type: 'datetime', w: 1.5 },
+    ],
+  },
   sales_by_product: {
     title: 'Sales by Product Report', perm: 'reports.view', orderBy: 'revenue', orderDir: 'DESC',
     build(q) {

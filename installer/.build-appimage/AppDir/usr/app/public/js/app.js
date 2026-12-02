@@ -36,7 +36,7 @@ async function startApp(user) {
   $('#brandName').textContent = session.settings.business_name;
   $('#userBox').textContent = `${user.full_name} · ${roleName(user.role)}`;
   buildNav();
-  if (!location.hash) location.hash = '#/dashboard';
+  if (!location.hash) location.hash = user.role === 'kitchen' ? '#/kitchen' : '#/dashboard';
   await route();
   if (user.must_change) changePassword(true);
 }

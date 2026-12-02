@@ -8,6 +8,7 @@ const { loadSale, createSale, voidSale, issueInvoice } = require('./sales');
 const pdf = require('./pdf');
 const xlsx = require('./xlsx');
 const verify = require('./verify');
+const kitchen = require('./kitchen');
 const prepaid = require('./prepaid');
 const render = require('./render');
 const sessions = require('./session');
@@ -367,6 +368,16 @@ api.post('/receipts/:id/post', P('purchases.receive'), (req, res) => {
 });
 api.delete('/receipts/:id', P('purchases.receive'), (req, res) => { receiving.deleteDraft(id(req)); res.json({ deleted: true }); });
 
+/* ---------- kitchen orders ---------- */
+api.get('/kitchen/orders', P('kitchen.view'), (req, res) => res.json(kitchen.board()));
+api.get('/kitchen/orders/:id', P('kitchen.view'), (req, res) => {
+  const o = kitchen.load(id(req));
+  o.events = db.prepare('SELECT e.status, e.note, e.at, u.full_name AS by FROM kitchen_events e LEFT JOIN users u ON u.id = e.user_id WHERE e.order_id = ? ORDER BY e.id').all(o.id);
+  res.json(o);
+});
+api.post('/kitchen/orders/:id/status', P('kitchen.process'), (req, res) => res.json(kitchen.setStatus(id(req), String((req.body || {}).status || ''), req.user)));
+api.post('/kitchen/orders/:id/collect', P('kitchen.collect'), (req, res) => res.json(kitchen.collect(id(req), req.body || {}, req.user)));
+
 /* ---------- prepaid customer accounts ---------- */
 api.get('/prepaid/:customerId', P('prepaid.view'), (req, res) => res.json(prepaid.summary(Number(req.params.customerId))));
 api.post('/prepaid/:customerId/open', P('prepaid.topup'), (req, res) => res.status(201).json(prepaid.open(Number(req.params.customerId), req.user)));
@@ -385,7 +396,7 @@ api.delete('/currencies/:code', P('settings.manage'), (req, res) => res.json(cur
 const SETTING_KEYS = {
   business_name: 'string', business_address: 'string', business_phone: 'string', business_email: 'string', business_tin: 'string',
   business_vat: 'string', vat_rate: 'percent', receipt_footer: 'string', max_cashier_discount_pct: 'percent',
-  allow_negative_stock: 'bool', fiscal_device_serial: 'string', fiscal_day: 'string', public_url: 'url', theme_brand: 'color', theme_bg: 'color', theme_side: 'color',
+  allow_negative_stock: 'bool', kitchen_enabled: 'bool', fiscal_device_serial: 'string', fiscal_day: 'string', public_url: 'url', theme_brand: 'color', theme_bg: 'color', theme_side: 'color',
 };
 api.get('/settings', (req, res) => res.json(getSettings()));
 api.put('/settings', P('settings.manage'), (req, res) => {

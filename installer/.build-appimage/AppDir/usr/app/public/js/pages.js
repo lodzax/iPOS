@@ -101,7 +101,7 @@ async function showSale(saleId, onChange, opts = {}) {
   const body = saleDetailHtml(s);
   const m = modal({ title: `Sale ${s.number}`, size: 'mid', body, footer: '' });
   m.foot.innerHTML = `<button class="btn" data-r>🖨 Print receipt</button><button class="btn" data-rp>Receipt PDF</button>
-    ${s.invoice || has('sales.invoice') ? `<button class="btn" data-i>${s.invoice ? '🖨 Print tax invoice' : 'Issue fiscal tax invoice'}</button>` : ''}${s.invoice ? '<button class="btn" data-ip>Invoice PDF</button>' : ''}
+    ${s.invoice || (s.status === 'completed' && has('sales.invoice')) ? `<button class="btn" data-i>${s.invoice ? '🖨 Print tax invoice' : 'Issue fiscal tax invoice'}</button>` : ''}${s.invoice ? '<button class="btn" data-ip>Invoice PDF</button>' : ''}
     ${s.status === 'completed' && !s.invoice && has('sales.void') ? '<button class="btn danger" data-v>Void sale</button>' : ''}`;
   const on = (sel, fn) => { const b = $(sel, m.foot); if (b) b.onclick = fn; };
   on('[data-r]', () => openDoc(`/sales/${saleId}/receipt.html?print=1${cp}`));
@@ -838,8 +838,153 @@ PAGES.sales = {
   },
 };
 
+/* ---------- Kitchen: orders move Pending -> Processing -> Ready for Collection -> (Partially) Collected ---------- */
+const KITCHEN_COLS = [['pending', 'Pending'], ['processing', 'Processing'], ['ready', 'Ready for Collection'], ['partial', 'Partially Collected']];
+function ageText(from, nowStr) {
+  const m = Math.max(0, Math.round((new Date(String(nowStr).replace(' ', 'T')) - new Date(String(from).replace(' ', 'T'))) / 60000));
+  return { m, text: m < 1 ? 'just now' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min` };
+}
+function beep() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)(); const o = ctx.createOscillator(); const g = ctx.createGain();
+    o.connect(g); g.connect(ctx.destination); o.frequency.value = 880; g.gain.setValueAtTime(0.08, ctx.currentTime); g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.35); o.start(); o.stop(ctx.currentTime + 0.36);
+  } catch { /* sound is a nicety: browsers may block it until the page is clicked */ }
+}
+
+async function collectDialog(order, after) {
+  const body = document.createElement('div');
+  body.innerHTML = `<p class="muted small" style="margin:0 0 10px">Tick what the customer is taking now. Anything left stays on the order, which is then marked <b>Partially Collected</b>.</p>
+    <div class="table-wrap"><table class="dt"><thead><tr><th style="width:36px"></th><th>Item</th><th class="num">Ordered</th><th class="num">Collected</th><th class="num" style="width:110px">Collect now</th></tr></thead><tbody>
+    ${order.items.map((i) => { const left = Math.round((i.qty - i.collected_qty) * 1000) / 1000; return `<tr data-id="${i.id}" data-left="${left}" class="${left <= 0 ? 'done' : ''}">
+      <td><input type="checkbox" ${left <= 0 ? 'disabled' : ''} aria-label="Collected: ${esc(i.name)}"></td><td>${esc(i.name)}<div class="muted small">${esc(i.sku || '')}</div></td>
+      <td class="num">${fmt.num(i.qty)}</td><td class="num">${fmt.num(i.collected_qty)}</td>
+      <td class="num"><input type="number" min="0.001" max="${left}" step="any" value="${left}" ${left <= 0 ? 'disabled' : ''} style="width:90px;text-align:right" aria-label="Quantity collected: ${esc(i.name)}"></td></tr>`; }).join('')}
+    </tbody></table></div><div class="error hidden" id="cerr" style="margin-top:10px"></div>`;
+  const m = modal({ title: `Collect — ${order.number} · ${order.customer}`, size: 'mid', body, footer: '<button class="btn" data-c>Cancel</button><button class="btn" data-all>All remaining (fully collected)</button><button class="btn primary" data-ok>Collect ticked items</button>' });
+  const err = (t) => { const e = $('#cerr', body); e.textContent = t || ''; e.classList.toggle('hidden', !t); };
+  $('[data-c]', m.foot).onclick = m.close;
+  const send = async (payload) => { try { await api.post(`/kitchen/orders/${order.id}/collect`, payload); m.close(); toast(payload.all ? `${order.number} fully collected` : 'Collection recorded', 'ok'); after(); } catch (e) { err(e.message); } };
+  $('[data-all]', m.foot).onclick = () => send({ all: true });
+  $('[data-ok]', m.foot).onclick = () => {
+    const items = $$('tbody tr', body).filter((tr) => $('input[type=checkbox]', tr).checked).map((tr) => ({ id: Number(tr.dataset.id), qty: Number($('input[type=number]', tr).value) }));
+    if (!items.length) return err('Tick the items the customer is collecting');
+    send({ items });
+  };
+  // changing a quantity ticks the row
+  body.addEventListener('input', (e) => { if (e.target.type === 'number') $('input[type=checkbox]', e.target.closest('tr')).checked = Number(e.target.value) > 0; });
+}
+
+async function orderDetails(id) {
+  let o;
+  try { o = await api.get('/kitchen/orders/' + id); } catch (e) { return fail(e); }
+  modal({ title: `Order ${o.number}`, size: 'mid', footer: false, body: `<dl class="kv"><dt>Status</dt><dd><span class="badge ${o.status}">${esc(o.label)}</span></dd><dt>Sale</dt><dd>${esc(o.sale_number)} · ${esc(o.customer)} · cashier ${esc(o.cashier)}</dd></dl>
+    <div class="table-wrap" style="margin:12px 0"><table class="dt"><thead><tr><th>Item</th><th class="num">Ordered</th><th class="num">Collected</th></tr></thead><tbody>${o.items.map((i) => `<tr><td>${esc(i.name)}</td><td class="num">${fmt.num(i.qty)}</td><td class="num">${fmt.num(i.collected_qty)}</td></tr>`).join('')}</tbody></table></div>
+    <h3>History</h3>${o.events.map((e) => `<div class="list-row"><span><b>${esc(({ pending: 'Pending', processing: 'Processing', ready: 'Ready for Collection', partial: 'Partially Collected', collected: 'Fully Collected', cancelled: 'Cancelled' })[e.status])}</b>${e.note ? ` <span class="muted small">${esc(e.note)}</span>` : ''}</span><span class="muted small">${esc(fmt.dt(e.at))}${e.by ? ' · ' + esc(e.by) : ''}</span></div>`).join('')}` });
+}
+
+PAGES.kitchen = {
+  title: 'Kitchen', icon: '♨', perm: 'kitchen.view', group: 'Sales',
+  async render(view) {
+    const canProcess = has('kitchen.process'), canCollect = has('kitchen.collect');
+    const el = section(view, `<div class="card-head"><div><h2>Kitchen orders</h2><div class="muted small" id="ksub">Updates every few seconds.</div></div>
+      <span class="seg" role="group" aria-label="View"><button class="btn on" data-v="board">Board</button><button class="btn" data-v="list">All orders</button></span></div><div id="kbody"></div>`);
+    const body = $('#kbody', el);
+    let mode = 'board', seen = null, timer = null, data = null, busy = false;
+
+    const cardHtml = (o, now) => {
+      const age = ageText(o.created_at, now);
+      const lines = o.items.map((i) => { const left = i.qty - i.collected_qty; return `<li class="${left <= 0.0005 ? 'got' : ''}"><b>${fmt.num(i.qty)} ×</b> ${esc(i.name)}${i.collected_qty > 0 ? ` <span class="muted small">(${fmt.num(i.collected_qty)} collected${left > 0.0005 ? `, ${fmt.num(left)} to go` : ''})</span>` : ''}</li>`; }).join('');
+      const acts = [];
+      if (o.status === 'pending' && canProcess) acts.push(`<button class="btn primary" data-do="processing">Start processing</button>`);
+      if (o.status === 'processing' && canProcess) acts.push(`<button class="btn primary" data-do="ready">Mark ready for collection</button>`);
+      if (['ready', 'partial'].includes(o.status) && canCollect) acts.push(`<button class="btn primary" data-do="full">✓ Fully collected</button><button class="btn" data-do="part">${o.status === 'partial' ? 'Collect more…' : 'Partial collection…'}</button>`);
+      return `<div class="korder ${o.status}${seen && !seen.has(o.id) ? ' fresh' : ''}" data-id="${o.id}">
+        <div class="kh"><b>${esc(o.number)}</b><span class="age ${age.m > 20 ? 'bad' : age.m > 10 ? 'warn' : ''}">${age.text}</span></div>
+        <div class="muted small">Sale ${esc(o.sale_number)} · ${esc(o.customer)} · ${esc(o.cashier)}${o.processing_by_name ? ` · cooking: ${esc(o.processing_by_name)}` : ''}</div>
+        <ul class="kitems">${lines}</ul>${acts.length ? `<div class="kacts">${acts.join('')}</div>` : ''}
+        <a href="#" class="small" data-do="info">History</a></div>`;
+    };
+
+    const draw = () => {
+      if (!data) return;
+      body.innerHTML = `<div class="kboard">${KITCHEN_COLS.map(([st, label]) => {
+        const rows = data.open.filter((o) => o.status === st);
+        return `<section class="kcol ${st}"><h3>${label} <span class="badge">${rows.length}</span></h3>${rows.map((o) => cardHtml(o, data.now)).join('') || '<div class="muted small kempty">None</div>'}</section>`;
+      }).join('')}</div>
+      <details class="kdone"><summary>Fully collected today (${data.done.length})</summary>${data.done.map((o) => `<div class="list-row"><span><b>${esc(o.number)}</b> <span class="muted small">${esc(o.customer)} · ${o.items.map((i) => `${fmt.num(i.qty)} × ${esc(i.name)}`).join(', ')}</span></span><span class="muted small">${esc(fmt.dt(o.collected_at))}</span></div>`).join('') || '<div class="muted small">Nothing yet.</div>'}</details>`;
+      $('#ksub', el).textContent = `${data.open.length} open order${data.open.length === 1 ? '' : 's'} · updates every few seconds`;
+    };
+
+    const load = async (quiet) => {
+      if (mode !== 'board' || busy) return;
+      try {
+        const d = await api.get('/kitchen/orders');
+        const fresh = seen && d.open.some((o) => o.status === 'pending' && !seen.has(o.id));
+        data = d; draw();
+        seen = new Set(d.open.map((o) => o.id));
+        if (fresh && canProcess) beep();
+      } catch (e) { if (!quiet) fail(e); }
+    };
+
+    body.addEventListener('click', async (e) => {
+      const a = e.target.closest('[data-do]'); if (!a) return;
+      e.preventDefault();
+      const card = a.closest('.korder'); const id = Number(card.dataset.id); const o = data.open.find((x) => x.id === id);
+      const act = a.dataset.do;
+      try {
+        if (act === 'info') return orderDetails(id);
+        if (act === 'processing' || act === 'ready') { busy = true; await api.post(`/kitchen/orders/${id}/status`, { status: act }); toast(act === 'ready' ? `${o.number} is ready for collection` : `${o.number} is being processed`, 'ok'); }
+        else if (act === 'full') {
+          if (!(await confirmDialog({ title: 'Fully collected', message: `Mark ${o.number} as fully collected? The customer has taken everything${o.status === 'partial' ? ' that was still outstanding' : ''}.`, confirmLabel: 'Fully collected' }))) return;
+          busy = true; await api.post(`/kitchen/orders/${id}/collect`, { all: true }); toast(`${o.number} fully collected`, 'ok');
+        } else if (act === 'part') { collectDialog(o, () => load()); return; }
+      } catch (err) { fail(err); }
+      busy = false; load();
+    });
+
+    const showList = () => {
+      body.innerHTML = '<div id="kt"></div>';
+      new DataTable($('#kt', body), {
+        dataset: 'kitchen_orders', searchPlaceholder: 'Search order #, sale #, customer, staff…',
+        filters: [{ param: 'status', label: 'Status', options: [['pending', 'Pending'], ['processing', 'Processing'], ['ready', 'Ready for Collection'], ['partial', 'Partially Collected'], ['collected', 'Fully Collected'], ['cancelled', 'Cancelled']].map(([value, label]) => ({ value, label })) }, ...dateFilters()],
+        cell: { number: (v) => `<b>${esc(v)}</b>` }, actions: () => btn('view', 'Details'), onAction: (a, r) => orderDetails(r.id),
+      });
+    };
+    $$('[data-v]', el).forEach((b) => b.addEventListener('click', () => {
+      mode = b.dataset.v; $$('[data-v]', el).forEach((x) => x.classList.toggle('on', x === b));
+      if (mode === 'board') { busy = false; load(); } else showList();
+    }));
+
+    await load();
+    timer = setInterval(() => { if (!el.isConnected) { clearInterval(timer); return; } load(true); }, 5000);
+  },
+};
+
+/* ---------- Voided sales: every cancelled sale with its session, cashier, reason and who voided it ---------- */
+PAGES.voided = {
+  title: 'Voided Sales', icon: '⊘', perm: 'sales.view', group: 'Sales',
+  async render(view) {
+    const el = section(view, '<div class="card-head"><div><h2>Voided sales</h2><div class="muted small">Sales that were cancelled, with the POS session they were made in, the cashier, the reason and who voided them. Stock for a voided sale was returned and any prepaid payment refunded.</div></div></div><div id="t"></div>');
+    const seeAll = has('sales.view_all');
+    const filters = [...(seeAll ? [{ param: 'user_id', label: 'Cashier', load: async () => opts(await lookup('users')) }] : []), ...dateFilters()];
+    const t = new DataTable($('#t', el), {
+      dataset: 'voided_sales', searchPlaceholder: 'Search sale #, session, cashier, customer, reason…', filters,
+      cell: {
+        number: (v) => `<b class="nowrap">${esc(v)}</b>`,
+        created_at: (v) => `<span class="nowrap">${esc(fmt.dt(v))}</span>`, voided_at: (v) => `<span class="nowrap">${esc(fmt.dt(v))}</span>`,
+        session_id: (v, r) => (v ? `#${v}${r.z_number ? ` <span class="muted small">${esc(r.z_number)}</span>` : ' <span class="muted small">open</span>'}` : '<span class="muted">—</span>'),
+        void_reason: (v) => `<span class="reason">${esc(v || '—')}</span>`,
+      },
+      actions: () => btn('view', 'Details') + btn('receipt', '🖨 Receipt'),
+      onAction: (act, r) => (act === 'view' ? showSale(r.id) : openDoc(`/sales/${r.id}/receipt.html?print=1&copy=1`)),
+    });
+  },
+};
+
 /* ---------- Reports ---------- */
 const REPORT_INFO = {
+  kitchen_orders: { desc: 'Kitchen orders with who processed, readied and handed each one over, and when.', f: ['from', 'to'] },
+  voided_sales: { desc: 'Voided sales with session, cashier, reason and who voided them.', f: ['from', 'to'] },
   stock_valuation: { desc: 'Stock on hand valued at cost and retail, per product.', f: ['category_id', 'supplier_id'] },
   low_stock: { desc: 'Products at or below reorder level with suggested order quantities.', f: ['category_id', 'supplier_id'] },
   products: { desc: 'Full product catalogue with prices, VAT and stock status.', f: ['category_id', 'supplier_id', 'status'] },
@@ -932,7 +1077,7 @@ PAGES.users = {
         title: id ? 'Edit user' : 'New user', values: u,
         fields: [
           { name: 'username', label: 'Username', required: true, autocomplete: 'off' }, { name: 'full_name', label: 'Full name', required: true },
-          { name: 'role', label: 'Role', type: 'select', required: true, options: [{ value: 'cashier', label: 'Cashier (POS only)' }, { value: 'stock_controller', label: 'Stock Controller' }, { value: 'manager', label: 'Manager' }, { value: 'admin', label: 'Administrator' }] },
+          { name: 'role', label: 'Role', type: 'select', required: true, options: [{ value: 'cashier', label: 'Cashier (POS only)' }, { value: 'stock_controller', label: 'Stock Controller' }, { value: 'kitchen', label: 'Kitchen Staff' }, { value: 'manager', label: 'Manager' }, { value: 'admin', label: 'Administrator' }] },
           { name: 'password', label: id ? 'New password (leave blank to keep)' : 'Password', type: 'password', required: !id, autocomplete: 'new-password', help: 'At least 8 characters. The user must change it at next sign-in.' },
           { name: 'active', label: 'Active', type: 'checkbox', full: true },
         ],
@@ -940,7 +1085,7 @@ PAGES.users = {
       });
     };
     const t = new DataTable($('#t', el), {
-      dataset: 'users', searchPlaceholder: 'Search users…', filters: [{ param: 'role', label: 'Role', options: ['admin', 'manager', 'stock_controller', 'cashier'].map((v) => ({ value: v, label: roleName(v) })) }, { param: 'active', label: 'State', options: STATUS.active }],
+      dataset: 'users', searchPlaceholder: 'Search users…', filters: [{ param: 'role', label: 'Role', options: ['admin', 'manager', 'stock_controller', 'kitchen', 'cashier'].map((v) => ({ value: v, label: roleName(v) })) }, { param: 'active', label: 'State', options: STATUS.active }],
       actions: (r) => btn('edit', 'Edit') + (r.role === 'admin' ? '' : btn('perms', 'Permissions')),
       onAction: (a, r) => (a === 'perms' ? userPermissions(r) : open(r.id)),
     });
@@ -1092,6 +1237,7 @@ PAGES.settings = {
         ${f('vat_rate', 'Default VAT rate %', 'number', 'step="0.01" min="0" max="100"')}
         ${f('max_cashier_discount_pct', 'Max discount % (users without the unlimited-discount permission)', 'number', 'step="0.01" min="0" max="100"')}
         <label class="check" style="align-self:end"><input type="checkbox" name="allow_negative_stock" ${s.allow_negative_stock === '1' ? 'checked' : ''}> Allow selling below zero stock</label>
+        <label class="check" style="align-self:end"><input type="checkbox" name="kitchen_enabled" ${s.kitchen_enabled === '1' ? 'checked' : ''}> Send every sale to the Kitchen as an order</label>
         ${f('fiscal_device_serial', 'Fiscal device serial no.')}${f('fiscal_day', 'Current fiscal day')}
         <div class="full help">Fiscal fields appear on tax invoices. Exchange rates are managed under Currencies below.</div></div></div>
       <div style="grid-column:1/-1"><button class="btn primary" type="submit">Save settings</button></div></form>
@@ -1103,6 +1249,7 @@ PAGES.settings = {
       e.preventDefault();
       const body = Object.fromEntries(new FormData(e.target));
       body.allow_negative_stock = e.target.elements.allow_negative_stock.checked ? '1' : '0';
+      body.kitchen_enabled = e.target.elements.kitchen_enabled.checked ? '1' : '0';
       try { session.settings = await api.put('/settings', body); document.dispatchEvent(new Event('settings-changed')); toast('Settings saved', 'ok'); } catch (err) { fail(err); }
     });
   },
