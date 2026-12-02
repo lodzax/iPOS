@@ -101,7 +101,7 @@ async function showSale(saleId, onChange, opts = {}) {
   const body = saleDetailHtml(s);
   const m = modal({ title: `Sale ${s.number}`, size: 'mid', body, footer: '' });
   m.foot.innerHTML = `<button class="btn" data-r>🖨 Print receipt</button><button class="btn" data-rp>Receipt PDF</button>
-    ${s.invoice || has('sales.invoice') ? `<button class="btn" data-i>${s.invoice ? '🖨 Print tax invoice' : 'Issue fiscal tax invoice'}</button>` : ''}${s.invoice ? '<button class="btn" data-ip>Invoice PDF</button>' : ''}
+    ${s.invoice || (s.status === 'completed' && has('sales.invoice')) ? `<button class="btn" data-i>${s.invoice ? '🖨 Print tax invoice' : 'Issue fiscal tax invoice'}</button>` : ''}${s.invoice ? '<button class="btn" data-ip>Invoice PDF</button>' : ''}
     ${s.status === 'completed' && !s.invoice && has('sales.void') ? '<button class="btn danger" data-v>Void sale</button>' : ''}`;
   const on = (sel, fn) => { const b = $(sel, m.foot); if (b) b.onclick = fn; };
   on('[data-r]', () => openDoc(`/sales/${saleId}/receipt.html?print=1${cp}`));
@@ -838,8 +838,30 @@ PAGES.sales = {
   },
 };
 
+/* ---------- Voided sales: every cancelled sale with its session, cashier, reason and who voided it ---------- */
+PAGES.voided = {
+  title: 'Voided Sales', icon: '⊘', perm: 'sales.view', group: 'Sales',
+  async render(view) {
+    const el = section(view, '<div class="card-head"><div><h2>Voided sales</h2><div class="muted small">Sales that were cancelled, with the POS session they were made in, the cashier, the reason and who voided them. Stock for a voided sale was returned and any prepaid payment refunded.</div></div></div><div id="t"></div>');
+    const seeAll = has('sales.view_all');
+    const filters = [...(seeAll ? [{ param: 'user_id', label: 'Cashier', load: async () => opts(await lookup('users')) }] : []), ...dateFilters()];
+    const t = new DataTable($('#t', el), {
+      dataset: 'voided_sales', searchPlaceholder: 'Search sale #, session, cashier, customer, reason…', filters,
+      cell: {
+        number: (v) => `<b class="nowrap">${esc(v)}</b>`,
+        created_at: (v) => `<span class="nowrap">${esc(fmt.dt(v))}</span>`, voided_at: (v) => `<span class="nowrap">${esc(fmt.dt(v))}</span>`,
+        session_id: (v, r) => (v ? `#${v}${r.z_number ? ` <span class="muted small">${esc(r.z_number)}</span>` : ' <span class="muted small">open</span>'}` : '<span class="muted">—</span>'),
+        void_reason: (v) => `<span class="reason">${esc(v || '—')}</span>`,
+      },
+      actions: () => btn('view', 'Details') + btn('receipt', '🖨 Receipt'),
+      onAction: (act, r) => (act === 'view' ? showSale(r.id) : openDoc(`/sales/${r.id}/receipt.html?print=1&copy=1`)),
+    });
+  },
+};
+
 /* ---------- Reports ---------- */
 const REPORT_INFO = {
+  voided_sales: { desc: 'Voided sales with session, cashier, reason and who voided them.', f: ['from', 'to'] },
   stock_valuation: { desc: 'Stock on hand valued at cost and retail, per product.', f: ['category_id', 'supplier_id'] },
   low_stock: { desc: 'Products at or below reorder level with suggested order quantities.', f: ['category_id', 'supplier_id'] },
   products: { desc: 'Full product catalogue with prices, VAT and stock status.', f: ['category_id', 'supplier_id', 'status'] },

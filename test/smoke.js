@@ -437,6 +437,19 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   const adm2 = await ok('POST', '/api/session/open', { float: { USD: 1 }, price_list_id: wlId, approver_username: 'admin', approver_password: 'Admin#12345' });
   assert.strictEqual(adm2.price_list_name, 'Wholesale'); assert.strictEqual(adm2.price_approved_by_name, 'Administrator'); step('administrators can approve too');
   await login('admin', 'Admin#12345');
+  // voided sales page: session id, cashier, reason, who voided
+  await login('admin', 'Admin#12345');
+  const vs = await ok('GET', '/api/data/voided_sales?limit=50');
+  assert.ok(vs.total >= 2 && vs.rows.every((r) => r.session_id > 0 && r.cashier && r.void_reason && r.voided_by && r.voided_at && r.number));
+  assert.ok(vs.rows.some((r) => r.number === ps2.number)); assert.ok(!vs.rows.some((r) => r.number === bwpSale.number));   // completed sales are not listed
+  const one = vs.rows.find((r) => r.number === ps2.number); assert.strictEqual(one.void_reason, 'test'); assert.ok(one.items >= 1 && one.total === ps2.total && one.customer === 'Prepaid Pat');
+  assert.strictEqual((await ok('GET', `/api/data/voided_sales?session_id=${one.session_id}`)).rows.every((r) => r.session_id === one.session_id), true);
+  assert.ok((await ok('GET', `/api/data/voided_sales?q=${one.session_id}`)).total >= 1); assert.strictEqual((await ok('GET', '/api/data/voided_sales?q=zzznothing')).total, 0);
+  assert.strictEqual((await ok('GET', '/api/data/voided_sales?from=2099-01-01')).total, 0);
+  const vpdf = await call('GET', '/api/data/voided_sales/pdf', null, { raw: true }); assert.strictEqual(Buffer.from(await vpdf.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
+  const vx = await call('GET', '/api/data/voided_sales/xlsx', null, { raw: true }); assert.strictEqual(vx.status, 200);
+  await login('till1', 'Cashier#123'); assert.strictEqual((await ok('GET', '/api/data/voided_sales')).total, 0);   // a cashier sees only their own voided sales
+  await login('admin', 'Admin#12345'); step('voided sales list: session, cashier, reason, voided-by; filters, PDF/xlsx; cashiers see only their own');
   await fail('PUT', `/api/users/${adm.id}/permissions`, { overrides: { 'pos.sell': 'deny' } }, 400); step('administrators cannot be restricted');
 
   console.log(`\nAll ${n} checks passed.`);

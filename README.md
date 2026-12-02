@@ -19,7 +19,7 @@ Optional demo data (products, customers, suppliers, two weeks of sales and demo 
 
 ```bash
 npm run seed         # only on an empty database; change the passwords afterwards
-npm test             # 86 end-to-end API checks on a throw-away database
+npm test             # 87 end-to-end API checks on a throw-away database
 ```
 
 | Variable | Default | Purpose |
@@ -101,3 +101,7 @@ When a sale leaves change due, the Payment screen offers to **transfer the chang
 ## Price list per POS session (manager approval)
 
 When opening a POS session the cashier can choose a **price list**. The default list is what product prices already are and needs no approval. Choosing any other list needs a **manager or administrator to approve it by typing their own username and password** (permission `pricelists.approve`, held by managers; administrators always have it). Wrong or missing approvals are refused, and failed attempts are limited to 10 per 15 minutes. The session then sells at that list's prices (products missing from the list keep their normal price): the POS grid, barcode scans and the server-side sale all use it, and the session bar, Z/X report show the list and who approved it. The price list is fixed for the life of the session; close it and open a new one to change.
+
+## Voided Sales
+
+The **Voided Sales** page (Sales menu) lists every voided sale with its **POS session ID** (and the Z number once the session is closed), the **cashier**, customer, items, total, the **reason**, who voided it and when. Search by sale, session, cashier, customer or reason; filter by cashier (managers) and date voided; open **Details** for the full receipt view or print a copy. It is also a report (PDF and Excel). Cashiers see only their own voided sales; users with "view all users' sales" see everyone's.
