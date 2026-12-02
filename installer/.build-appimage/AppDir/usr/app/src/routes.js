@@ -180,9 +180,10 @@ function lookupLabel(key, v) {
 api.get('/pos/scan', P('pos.sell'), (req, res) => {
   const code = String(req.query.code || '').trim();
   if (!code) throw new HttpError(400, 'No code supplied');
-  const p = db.prepare('SELECT id, sku, barcode, name, price, tax_rate, stock FROM products WHERE active = 1 AND (barcode = ? OR sku = ?)').get(code, code);
+  const p = db.prepare('SELECT id, sku, barcode, name, price, cost, tax_rate, stock FROM products WHERE active = 1 AND (barcode = ? OR sku = ?)').get(code, code);
   if (!p) throw new HttpError(404, 'No product with that code');
-  res.json(p);
+  const lp = sessions.listPrice(sessions.currentSession(req.user.id), p);   // priced from the session's price list
+  res.json({ id: p.id, sku: p.sku, barcode: p.barcode, name: p.name, price: lp.price, tax_rate: p.tax_rate, stock: p.stock });
 });
 
 api.post('/sales', P('pos.sell'), (req, res) => res.status(201).json(createSale(req.body || {}, req.user)));
@@ -237,7 +238,10 @@ api.get('/sales/:id/invoice.pdf', asyncH(async (req, res) => {
 
 /* ---------- POS sessions & Z reports ---------- */
 api.get('/session/current', P('pos.sell'), (req, res) => res.json(sessions.sessionStatus(req.user.id)));
-api.post('/session/open', P('pos.sell'), (req, res) => { sessions.openSession(req.body || {}, req.user); res.status(201).json(sessions.sessionStatus(req.user.id)); });
+api.get('/session/price-lists', P('pos.sell'), (req, res) => res.json(sessions.priceListsForSession()));
+// guesses at a manager's password are limited (failed approvals only)
+const approvalLimiter = require('express-rate-limit')({ windowMs: 15 * 60 * 1000, limit: 10, skipSuccessfulRequests: true, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many failed approvals. Try again in 15 minutes.' } });
+api.post('/session/open', P('pos.sell'), (req, res, next) => (req.body && req.body.approver_password ? approvalLimiter(req, res, next) : next()), (req, res) => { sessions.openSession(req.body || {}, req.user); res.status(201).json(sessions.sessionStatus(req.user.id)); });
 api.post('/session/:id/close', (req, res) => res.json(sessions.closeSession(id(req), req.body || {}, req.user)));
 function guardSession(sid, user) {
   const s = sessions.getSession(sid);

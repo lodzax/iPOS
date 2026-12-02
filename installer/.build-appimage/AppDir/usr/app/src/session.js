@@ -3,6 +3,7 @@ const { db, getSettings, nextNumber } = require('./db');
 const { HttpError, round2 } = require('./util');
 const { can } = require('./perms');
 const cur = require('./currency');
+const bcrypt = require('bcryptjs');
 
 const SESSION_HOURS = 24;
 
@@ -18,7 +19,32 @@ function cashFrom(obj, legacyPrefix, data) {
 const floatOf = (s) => (s.float_cash ? JSON.parse(s.float_cash) : { USD: s.float_usd, ZAR: s.float_zar });
 const countedOf = (s) => (s.counted_cash ? JSON.parse(s.counted_cash) : s.counted_usd !== null && s.counted_usd !== undefined ? { USD: s.counted_usd, ZAR: s.counted_zar } : null);
 
-const getSession = (id) => db.prepare('SELECT s.*, u.full_name AS cashier FROM pos_sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?').get(id);
+const getSession = (id) => db.prepare(`SELECT s.*, u.full_name AS cashier, pl.name AS price_list_name, au.full_name AS price_approved_by_name
+  FROM pos_sessions s JOIN users u ON u.id = s.user_id LEFT JOIN price_lists pl ON pl.id = s.price_list_id LEFT JOIN users au ON au.id = s.price_approved_by WHERE s.id = ?`).get(id);
+
+/** Price lists a session can be opened with. The default list is what the product prices already are, so it needs no approval. */
+const priceListsForSession = () => db.prepare('SELECT id, name, is_default FROM price_lists ORDER BY is_default DESC, name COLLATE NOCASE').all();
+
+let dummyHash;
+/** A manager or administrator approves a non-default price list by entering their own username and password. */
+function approverFrom(data) {
+  const name = String((data && data.approver_username) || '').trim();
+  const u = name ? db.prepare('SELECT * FROM users WHERE username = ? AND active = 1').get(name) : null;
+  // always run a bcrypt compare so a wrong username takes as long as a wrong password
+  const ok = bcrypt.compareSync(String((data && data.approver_password) || ''), u ? u.password_hash : (dummyHash ||= bcrypt.hashSync('not-a-real-password', 11)));
+  if (!u || !ok || !can(u, 'pricelists.approve'))
+    throw new HttpError(403, 'Approval failed. A manager or administrator must enter their own username and password.');
+  return u;
+}
+
+/** The price and cost a product sells at in a session: from its price list when it has one and lists the product, else the product's own (default) price. */
+function listPrice(session, product) {
+  if (session && session.price_list_id) {
+    const i = db.prepare('SELECT price, cost FROM price_list_items WHERE price_list_id = ? AND product_id = ?').get(session.price_list_id, product.id);
+    if (i) return { price: i.price, cost: i.cost };
+  }
+  return { price: product.price, cost: product.cost };
+}
 
 /** Close every open session older than SESSION_HOURS, stamped at its exact deadline. Cheap; called on every session/sale request and by a timer. */
 function expireSessions() {
@@ -37,6 +63,14 @@ function currentSession(userId) {
 
 function openSession(data, user) {
   expireSessions();
+  const dl = db.prepare('SELECT id FROM price_lists WHERE is_default = 1').get();
+  const wanted = Number(data.price_list_id) || null;
+  let listId = null, approver = null;
+  if (wanted && !(dl && wanted === dl.id)) {   // anything but the default list needs approval
+    if (!db.prepare('SELECT 1 FROM price_lists WHERE id = ?').get(wanted)) throw new HttpError(400, 'That price list no longer exists');
+    approver = approverFrom(data);
+    listId = wanted;
+  }
   const raw = cashFrom('float', 'float', data);
   const float = {};
   for (const c of cur.list(true)) {
@@ -46,7 +80,7 @@ function openSession(data, user) {
   }
   if (db.prepare("SELECT 1 FROM pos_sessions WHERE user_id = ? AND status = 'open'").get(user.id))
     throw new HttpError(409, 'You already have an open session');
-  const id = db.prepare('INSERT INTO pos_sessions(user_id, float_usd, float_zar, float_cash) VALUES (?,?,?,?)').run(user.id, float.USD || 0, float.ZAR || 0, JSON.stringify(float)).lastInsertRowid;
+  const id = db.prepare('INSERT INTO pos_sessions(user_id, float_usd, float_zar, float_cash, price_list_id, price_approved_by) VALUES (?,?,?,?,?,?)').run(user.id, float.USD || 0, float.ZAR || 0, JSON.stringify(float), listId, approver ? approver.id : null).lastInsertRowid;
   return getSession(id);
 }
 
@@ -90,6 +124,7 @@ function computeReport(id, kind) {
   return {
     kind, session_id: s.id, z_number: s.z_number, cashier: s.cashier, opened_at: s.opened_at, closed_at: s.closed_at, close_reason: s.close_reason,
     float_usd: fl.USD || 0, float_zar: fl.ZAR || 0, notes: s.notes,
+    price_list: s.price_list_id ? { name: s.price_list_name, approved_by: s.price_approved_by_name } : null,
     sales: t.n, voided: v.n, voided_total: round2(v.total), items: items, first_sale: t.first_sale, last_sale: t.last_sale,
     subtotal: round2(t.subtotal), discount: round2(t.discount), total: round2(t.total), tax: round2(t.tax), net: round2(t.total - t.tax), change_usd: round2(t.change_usd), change_prepaid: round2(t.change_prepaid),
     vat, payments, topups, topup_usd: round2(topups.reduce((a, p) => a + p.usd, 0)),
@@ -153,4 +188,4 @@ function sessionStatus(userId) {
   return { ...getSession(s.id), report: undefined, remaining_sec: remaining, hours: SESSION_HOURS, live: computeReport(s.id, 'X') };
 }
 
-module.exports = { SESSION_HOURS, expireSessions, currentSession, openSession, closeSession, computeReport, reportFor, sessionStatus, getSession };
+module.exports = { priceListsForSession, listPrice, SESSION_HOURS, expireSessions, currentSession, openSession, closeSession, computeReport, reportFor, sessionStatus, getSession };

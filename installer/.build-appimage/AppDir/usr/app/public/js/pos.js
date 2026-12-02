@@ -9,16 +9,32 @@ PAGES.pos = {
   },
 };
 
-function openSessionScreen(view) {
-  view.innerHTML = `<form class="card" style="max-width:480px;margin:6vh auto;display:flex;flex-direction:column;gap:14px">
+async function openSessionScreen(view) {
+  let lists = [];
+  try { lists = await api.get('/session/price-lists'); } catch { /* the session can still be opened on the default prices */ }
+  const def = lists.find((l) => l.is_default);
+  view.innerHTML = `<form class="card" style="max-width:480px;margin:6vh auto;display:flex;flex-direction:column;gap:14px" autocomplete="off">
     <h2>Open POS session</h2>
     <p class="muted" style="margin:0">Count the cash in your drawer and enter the opening float. A session closes automatically after 24 hours, and a Z end-of-day report is generated whenever it closes.</p>
     <div class="form-grid">${curActive().map((c) => `<label>Opening float (${esc(c.code)})<input data-cur="${esc(c.code)}" type="number" min="0" step="0.01" value="0"></label>`).join('')}</div>
+    ${lists.length > 1 ? `<label>Price list<select name="price_list_id">${lists.map((l) => `<option value="${l.id}" ${l.is_default ? 'selected' : ''}>${esc(l.name)}${l.is_default ? ' (default)' : ''}</option>`).join('')}</select></label>
+    <div id="approval" class="approval hidden"><b>Manager approval needed</b><div class="muted small">Prices from this list apply to every sale in this session. A manager or administrator must approve it with their own username and password.</div>
+      <div class="form-grid" style="margin-top:8px"><label>Approver username<input name="approver_username" autocomplete="off" spellcheck="false"></label>
+      <label>Approver password<input name="approver_password" type="password" autocomplete="new-password"></label></div></div>` : ''}
     <div class="error hidden"></div><button class="btn primary lg" type="submit">Open session &amp; start selling</button></form>`;
   const f = $('form', view);
+  const approval = $('#approval', view);
+  const sel = f.elements.price_list_id;
+  const needsApproval = () => !!(sel && def && Number(sel.value) !== def.id);
+  if (sel) sel.addEventListener('change', () => { approval.classList.toggle('hidden', !needsApproval()); if (needsApproval()) f.elements.approver_username.focus(); });
   f.addEventListener('submit', async (e) => {
     e.preventDefault();
-    try { await api.post('/session/open', { float: Object.fromEntries($$('[data-cur]', f).map((i) => [i.dataset.cur, i.value])) }); route(); } catch (err) { const b = $('.error', f); b.textContent = err.message; b.classList.remove('hidden'); }
+    const body = { float: Object.fromEntries($$('[data-cur]', f).map((i) => [i.dataset.cur, i.value])) };
+    if (needsApproval()) {
+      if (!f.elements.approver_username.value.trim() || !f.elements.approver_password.value) { const b = $('.error', f); b.textContent = 'Enter the approving manager’s username and password'; b.classList.remove('hidden'); return; }
+      Object.assign(body, { price_list_id: Number(sel.value), approver_username: f.elements.approver_username.value, approver_password: f.elements.approver_password.value });
+    }
+    try { await api.post('/session/open', body); route(); } catch (err) { const b = $('.error', f); b.textContent = err.message; b.classList.remove('hidden'); if (f.elements.approver_password) f.elements.approver_password.value = ''; }
   });
 }
 
@@ -30,7 +46,7 @@ async function posScreen(view, sess) {
     const HELD_KEY = 'pos_held_' + session.user.id;
     const cats = await lookup('categories', true);
 
-    view.innerHTML = `<div class="sess-bar"><span><b>Session #${sess.id}</b> · opened ${esc(fmt.dt(sess.opened_at))} · ${esc(sess.cashier)} · auto-closes in <b id="cd"></b></span>
+    view.innerHTML = `<div class="sess-bar"><span><b>Session #${sess.id}</b> · opened ${esc(fmt.dt(sess.opened_at))} · ${esc(sess.cashier)}${sess.price_list_id ? ` · price list: <b>${esc(sess.price_list_name)}</b> <span class="muted">(approved by ${esc(sess.price_approved_by_name || '—')})</span>` : ''} · auto-closes in <b id="cd"></b></span>
       <span><button class="btn small" id="xrep">X report</button> <button class="btn small danger" id="endsess">Close session</button></span></div>
       <div class="pos">
       <section class="pos-left">
@@ -102,6 +118,7 @@ async function posScreen(view, sess) {
       const p = new URLSearchParams({ active: 1, limit: VIEWS[S.view], page: S.page, sort: 'instock_first' });
       if (S.q) p.set('q', S.q);
       if (S.cat) p.set('category_id', S.cat);
+      if (sess.price_list_id) p.set('price_list_id', sess.price_list_id);
       try {
         const d = await api.get('/data/products?' + p);
         S.pages = d.pages; S.page = d.page; S.total = d.total;
