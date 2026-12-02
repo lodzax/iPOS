@@ -405,6 +405,38 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   await ok('PUT', '/api/settings', { theme_brand: '#0F766E' }); cookie = ''; assert.strictEqual((await ok('GET', '/api/theme')).brand, '#0f766e');
   await login('till1', 'Cashier#123'); await fail('PUT', '/api/settings', { theme_brand: '#000000' }, 403);
   await login('admin', 'Admin#12345'); await ok('PUT', '/api/settings', { theme_brand: '#972828' }); step('theme: maroon & cream default, public read, validated admin-only write');
+  // price list chosen when opening a POS session, approved by a manager/administrator
+  await login('admin', 'Admin#12345');
+  const wholesale = 'T1,Renamed Test Product 1,test cat,each,4,8';   // a second list that prices T1 at 8 (the default list has it at 11.5)
+  const impW = await ok('POST', '/api/import/products', { csv: ['SKU,Product,Category,Unit,Cost Price,Selling Price', wholesale].join('\r\n'), filename: 'w.csv', options: { price_list_name: 'Wholesale', vat_rate: 15, make_default: false, update_existing: false } });
+  assert.strictEqual(impW.is_default, false); assert.ok(impW.price_list_id);
+  const pT1 = (await ok('GET', '/api/data/products?q=T1&limit=50')).rows.find((r) => r.sku === 'T1'); assert.ok(pT1 && pT1.price > 8);
+  await ok('POST', '/api/users', { username: 'till2', full_name: 'Till Two', role: 'cashier', password: 'Cashier#123' });
+  await login('till2', 'Cashier#123');
+  assert.deepStrictEqual((await ok('GET', '/api/session/price-lists')).map((l) => l.name), ['List A', 'Wholesale']);
+  const wlId = impW.price_list_id;
+  await fail('POST', '/api/session/open', { float: { USD: 5 }, price_list_id: wlId }, 403);                                                         // no approval at all
+  await fail('POST', '/api/session/open', { float: { USD: 5 }, price_list_id: wlId, approver_username: 'mgr1', approver_password: 'wrong-pass' }, 403);   // wrong password
+  await fail('POST', '/api/session/open', { float: { USD: 5 }, price_list_id: wlId, approver_username: 'nobody', approver_password: 'Manager#123' }, 403);   // unknown approver
+  await fail('POST', '/api/session/open', { float: { USD: 5 }, price_list_id: wlId, approver_username: 'till2', approver_password: 'Cashier#123' }, 403);   // a cashier cannot approve
+  await fail('POST', '/api/session/open', { float: { USD: 5 }, price_list_id: 99999, approver_username: 'mgr1', approver_password: 'Manager#123' }, 400);
+  assert.strictEqual(await ok('GET', '/api/session/current'), null);
+  const ws = await ok('POST', '/api/session/open', { float: { USD: 5 }, price_list_id: wlId, approver_username: 'mgr1', approver_password: 'Manager#123' });
+  assert.strictEqual(ws.price_list_name, 'Wholesale'); assert.ok(ws.price_approved_by_name === 'Mgr One');
+  const wp = (await ok('GET', `/api/data/products?q=T1&price_list_id=${wlId}&limit=50`)).rows.find((r) => r.sku === 'T1'); assert.strictEqual(wp.price, 8);
+  assert.strictEqual((await ok('GET', '/api/pos/scan?code=T1')).price, 8);
+  const wsale = await ok('POST', '/api/sales', { items: [{ product_id: pT1.id, qty: 2 }], payments: [{ method: 'cash_usd', amount: 20 }] });
+  assert.strictEqual(wsale.total, 16); assert.strictEqual((await ok('GET', `/api/sales/${wsale.id}`)).items[0].price, 8);   // sold at the approved list's price
+  const wz = await ok('POST', `/api/session/${ws.id}/close`, { counted: { USD: 5 + 16 - 4, BWP: 0, ZAR: 0 } });
+  assert.deepStrictEqual(wz.price_list, { name: 'Wholesale', approved_by: 'Mgr One' }); assert.ok((await call('GET', `/api/session/${ws.id}/z.html`)).data.includes('Price list'));
+  const ds = await ok('POST', '/api/session/open', { float: { USD: 5 }, price_list_id: (await ok('GET', '/api/data/price_lists')).rows.find((r) => r.is_default).id });   // the default list needs no approval
+  assert.ok(!ds.price_list_id); assert.strictEqual((await ok('GET', '/api/pos/scan?code=T1')).price, pT1.price); step('non-default price list needs a manager/administrator password; the session then sells at that list; default needs none');
+  await login('admin', 'Admin#12345');
+  await ok('POST', '/api/users', { username: 'till3', full_name: 'Till Three', role: 'cashier', password: 'Cashier#123' });
+  await login('till3', 'Cashier#123');
+  const adm2 = await ok('POST', '/api/session/open', { float: { USD: 1 }, price_list_id: wlId, approver_username: 'admin', approver_password: 'Admin#12345' });
+  assert.strictEqual(adm2.price_list_name, 'Wholesale'); assert.strictEqual(adm2.price_approved_by_name, 'Administrator'); step('administrators can approve too');
+  await login('admin', 'Admin#12345');
   await fail('PUT', `/api/users/${adm.id}/permissions`, { overrides: { 'pos.sell': 'deny' } }, 400); step('administrators cannot be restricted');
 
   console.log(`\nAll ${n} checks passed.`);

@@ -24,6 +24,7 @@ function lines(r) {
   row('Session #', String(r.session_id));
   row('Cashier', r.cashier);
   row('Opened', r.opened_at);
+  if (r.price_list) { row('Price list', r.price_list.name || '—'); if (r.price_list.approved_by) row('Approved by', r.price_list.approved_by); }
   if (r.closed_at) row('Closed', r.closed_at);
   if (r.close_reason) row('Closed by', r.close_reason === 'auto' ? 'AUTO (24h limit)' : 'Cashier/manager');
   row('Printed', r.generated_at);

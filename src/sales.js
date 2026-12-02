@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const { db, getSettings, nextNumber, moveStock, getSecret } = require('./db');
 const { HttpError, round2 } = require('./util');
-const { currentSession } = require('./session');
+const { currentSession, listPrice } = require('./session');
 const { can } = require('./perms');
 
 const cur = require('./currency');
@@ -59,7 +59,8 @@ function createSale(body, user) {
       if (!p) throw new HttpError(400, 'A product in the cart is no longer available');
       if (settings.allow_negative_stock !== '1' && p.stock < qty)
         throw new HttpError(400, `Insufficient stock for ${p.name} (available: ${p.stock})`);
-      lines.push({ p, qty, gross: round2(p.price * qty) });
+      const lp = listPrice(session, p);   // the session's price list (approved when the session was opened), else the product's own price
+      lines.push({ p, qty, price: lp.price, cost: lp.cost, gross: round2(lp.price * qty) });
     }
     const subtotal = round2(lines.reduce((a, l) => a + l.gross, 0));
 
@@ -141,7 +142,7 @@ function createSale(body, user) {
     verify.assign(saleId);
     const insItem = db.prepare('INSERT INTO sale_items(sale_id,product_id,sku,name,qty,price,cost,tax_rate,discount,total,tax) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
     for (const l of lines) {
-      insItem.run(saleId, l.p.id, l.p.sku, l.p.name, l.qty, l.p.price, l.p.cost, l.p.tax_rate, l.discount, l.total, l.tax);
+      insItem.run(saleId, l.p.id, l.p.sku, l.p.name, l.qty, l.price, l.cost, l.p.tax_rate, l.discount, l.total, l.tax);
       moveStock({ productId: l.p.id, type: 'sale', qty: -l.qty, reference: number, userId: user.id });
     }
     const insPay = db.prepare('INSERT INTO payments(sale_id,method,currency,tendered,rate,amount_usd,reference,phone) VALUES (?,?,?,?,?,?,?,?)');

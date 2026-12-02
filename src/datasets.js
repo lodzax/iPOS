@@ -37,6 +37,13 @@ const dateFilters = (col) => ({
 const datasets = {
   products: {
     title: 'Product List', perm: 'products.view', sql: productSql, orderBy: 'name',
+    // ?price_list_id=N shows the price those lists give (the POS uses this for the session's list); products missing from the list keep their own price
+    build: (q) => {
+      const lid = Number(q.price_list_id);
+      if (!lid) return { sql: productSql, params: [], consumed: ['price_list_id'] };
+      return { sql: productSql.replace('p.unit, p.cost, p.price,', 'p.unit, p.cost, COALESCE((SELECT i.price FROM price_list_items i WHERE i.price_list_id = ? AND i.product_id = p.id), p.price) AS price,'),
+        params: [lid], consumed: ['price_list_id'] };
+    },
     // named orderings a client can request with ?sort=<name> (the POS lists in-stock items first, then by name)
     presets: { instock_first: 'CASE WHEN stock > 0 THEN 0 ELSE 1 END, name COLLATE NOCASE' },
     search: ['sku', 'barcode', 'name', 'category', 'supplier'],

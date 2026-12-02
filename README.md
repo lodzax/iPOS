@@ -19,7 +19,7 @@ Optional demo data (products, customers, suppliers, two weeks of sales and demo 
 
 ```bash
 npm run seed         # only on an empty database; change the passwords afterwards
-npm test             # 84 end-to-end API checks on a throw-away database
+npm test             # 86 end-to-end API checks on a throw-away database
 ```
 
 | Variable | Default | Purpose |
@@ -97,3 +97,7 @@ When a sale leaves change due, the Payment screen offers to **transfer the chang
 - On the POS **Payment** screen, *Amount due*, *Paid* and *Remaining* are shown in the currency of the payment method you have selected (with the USD value alongside); *Change due* is shown in the currency the sale is being paid in.
 - If every payment is in one currency (say BWP), that is the sale's currency: the **receipt** shows item prices, subtotal, discount, VAT, **TOTAL**, and **Change** in that currency, plus the USD total and the exchange rate recorded for the sale. A sale paid in several currencies, by mobile money or from a prepaid account is shown in USD.
 - Cash change is handed back in the sale's currency, so the **Z report's cash drawer** takes it out of that currency's expected cash (and lists "Change given" per currency). Sales and reports are still stored and totalled in USD, and the fiscal tax invoice stays in USD.
+
+## Price list per POS session (manager approval)
+
+When opening a POS session the cashier can choose a **price list**. The default list is what product prices already are and needs no approval. Choosing any other list needs a **manager or administrator to approve it by typing their own username and password** (permission `pricelists.approve`, held by managers; administrators always have it). Wrong or missing approvals are refused, and failed attempts are limited to 10 per 15 minutes. The session then sells at that list's prices (products missing from the list keep their normal price): the POS grid, barcode scans and the server-side sale all use it, and the session bar, Z/X report show the list and who approved it. The price list is fixed for the life of the session; close it and open a new one to change.
