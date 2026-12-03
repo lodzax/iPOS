@@ -400,7 +400,8 @@ const SETTING_KEYS = {
   business_vat: 'string', vat_rate: 'percent', receipt_footer: 'string', max_cashier_discount_pct: 'percent',
   allow_negative_stock: 'bool', kitchen_enabled: 'bool', fiscal_device_serial: 'string', fiscal_day: 'string', public_url: 'url', theme_brand: 'color', theme_bg: 'color', theme_side: 'color',
 };
-api.get('/settings', (req, res) => res.json(getSettings()));
+const APP_VERSION = require('../package.json').version;
+api.get('/settings', (req, res) => res.json({ ...getSettings(), app_version: APP_VERSION }));
 api.put('/settings', P('settings.manage'), (req, res) => {
   const up = db.prepare('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
   db.transaction(() => {

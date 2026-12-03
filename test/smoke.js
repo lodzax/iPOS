@@ -244,6 +244,8 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
     const names = b.toString('latin1'); assert.ok(names.includes('xl/worksheets/sheet1.xml') && names.includes('[Content_Types].xml'), r);
   }
   await fail('GET', '/api/data/nope/xlsx', null, 404); step('xlsx export for table reports');
+  for (const r of ['sales', 'voided_sales', 'sessions', 'movements']) assert.strictEqual((await call('GET', `/api/data/${r}/xlsx`, null, { raw: true })).status, 200, r);
+  assert.strictEqual((await ok('GET', '/api/settings')).app_version, require('../package.json').version); step('table Excel exports (sales, voided, Z reports, movements) and app version');
 
   // receipt verification (QR code)
   const rcHtml = (await call('GET', `/api/sales/${bwpSale.id}/receipt.html`)).data;

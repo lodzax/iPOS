@@ -1,12 +1,12 @@
 'use strict';
 /**
- * Server-driven data table: live search, filters, sorting, pagination, totals and PDF export.
- * new DataTable(container, { dataset, params, filters, cell, actions, onAction, toolbar, pdf })
+ * Server-driven data table: live search, filters, sorting, pagination, totals and PDF / Excel export.
+ * new DataTable(container, { dataset, params, filters, cell, actions, onAction, toolbar, pdf, xlsx })
  */
 class DataTable {
   constructor(el, opts) {
     this.el = el;
-    this.o = Object.assign({ params: {}, filters: [], cell: {}, pdf: true, pageSize: 10, empty: 'No records found' }, opts);
+    this.o = Object.assign({ params: {}, filters: [], cell: {}, pdf: true, xlsx: false, pageSize: 10, empty: 'No records found' }, opts);
     this.state = { q: '', page: 1, limit: this.o.pageSize, sort: '', dir: 'asc', filters: {} };
     this.rows = [];
     this.seq = 0;
@@ -25,6 +25,7 @@ class DataTable {
         <div class="spacer"></div>
         <div class="dt-extra"></div>
         ${o.pdf ? '<button class="btn" data-pdf title="Download the filtered records as PDF">⬇ PDF</button>' : ''}
+        ${o.xlsx ? '<button class="btn" data-xlsx title="Download the filtered records as an Excel workbook">⬇ Excel</button>' : ''}
       </div>
       <div class="table-wrap"><table class="dt"><thead></thead><tbody><tr><td class="empty">Loading…</td></tr></tbody><tfoot></tfoot></table></div>
       <div class="dt-foot"><div class="info muted small"></div>
@@ -46,6 +47,8 @@ class DataTable {
     $('[data-limit]', this.el).addEventListener('change', (e) => { this.state.limit = Number(e.target.value); this.state.page = 1; this.load(); });
     const pdfBtn = $('[data-pdf]', this.el);
     if (pdfBtn) pdfBtn.addEventListener('click', () => window.open(`/api/data/${o.dataset}/pdf?${this.query(true)}`, '_blank'));
+    const xlsxBtn = $('[data-xlsx]', this.el);
+    if (xlsxBtn) xlsxBtn.addEventListener('click', () => { window.location.href = `/api/data/${o.dataset}/xlsx?${this.query(true)}`; });   // downloads as an attachment
     $('tbody', this.el).addEventListener('click', (e) => {
       const b = e.target.closest('[data-act]');
       if (!b || !o.onAction) return;

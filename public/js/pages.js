@@ -142,7 +142,7 @@ PAGES.zreports = {
   render(view) {
     const el = section(view, '<div class="card-head"><h2>POS sessions &amp; Z reports</h2></div><div id="t"></div>');
     const t = new DataTable($('#t', el), {
-      dataset: 'sessions', searchPlaceholder: 'Search Z number or cashier…',
+      dataset: 'sessions', xlsx: true, searchPlaceholder: 'Search Z number or cashier…',
       filters: [{ param: 'status', label: 'Status', options: [{ value: 'open', label: 'Open' }, { value: 'closed', label: 'Closed' }] },
         { param: 'close_reason', label: 'Closed', options: [{ value: 'manual', label: 'Manually' }, { value: 'auto', label: 'Automatically (24h)' }] }, ...dateFilters()],
       cell: {
@@ -813,7 +813,7 @@ PAGES.movements = {
   render(view) {
     const el = section(view, '<div class="card-head"><h2>Stock movements</h2></div><div id="t"></div>');
     new DataTable($('#t', el), {
-      dataset: 'movements', searchPlaceholder: 'Search product, SKU, reference, user…', filters: [{ param: 'type', label: 'Type', options: STATUS.move }, ...dateFilters()],
+      dataset: 'movements', xlsx: true, searchPlaceholder: 'Search product, SKU, reference, user…', filters: [{ param: 'type', label: 'Type', options: STATUS.move }, ...dateFilters()],
       cell: { qty: (v) => `<b style="color:var(--${v < 0 ? 'bad' : 'ok'})">${v > 0 ? '+' : ''}${fmt.num(v)}</b>` },
     });
   },
@@ -825,7 +825,7 @@ PAGES.sales = {
   render(view) {
     const el = section(view, '<div class="card-head"><h2>Sales history</h2><a class="btn primary" href="#/pos">Open POS</a></div><div id="t"></div>');
     const t = new DataTable($('#t', el), {
-      dataset: 'sales', searchPlaceholder: 'Search sale #, customer, cashier, invoice…',
+      dataset: 'sales', xlsx: true, searchPlaceholder: 'Search sale #, customer, cashier, invoice…',
       filters: [{ param: 'status', label: 'Status', options: STATUS.sale }, { param: 'method', label: 'Payment', options: STATUS.method }, ...dateFilters()],
       cell: { number: (v) => `<b>${esc(v)}</b>` },
       actions: (r) => btn('view', 'View') + btn('receipt', '🖨 Receipt') + (r.status === 'completed' && (r.invoice || has('sales.invoice')) ? btn('invoice', r.invoice ? '🖨 Invoice' : 'Invoice') : ''),
@@ -1019,7 +1019,7 @@ PAGES.voided = {
     const seeAll = has('sales.view_all');
     const filters = [...(seeAll ? [{ param: 'user_id', label: 'Cashier', load: async () => opts(await lookup('users')) }] : []), ...dateFilters()];
     const t = new DataTable($('#t', el), {
-      dataset: 'voided_sales', searchPlaceholder: 'Search sale #, session, cashier, customer, reason…', filters,
+      dataset: 'voided_sales', xlsx: true, searchPlaceholder: 'Search sale #, session, cashier, customer, reason…', filters,
       cell: {
         number: (v) => `<b class="nowrap">${esc(v)}</b>`,
         created_at: (v) => `<span class="nowrap">${esc(fmt.dt(v))}</span>`, voided_at: (v) => `<span class="nowrap">${esc(fmt.dt(v))}</span>`,

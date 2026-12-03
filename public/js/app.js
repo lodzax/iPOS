@@ -35,6 +35,7 @@ async function startApp(user) {
   $('#app').classList.remove('hidden');
   $('#brandName').textContent = session.settings.business_name;
   $('#userBox').textContent = `${user.full_name} · ${roleName(user.role)}`;
+  $('#appVersion').textContent = `Version ${session.settings.app_version}`;
   buildNav();
   if (!location.hash) location.hash = user.role === 'kitchen' ? '#/kitchen' : '#/dashboard';
   await route();
