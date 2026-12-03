@@ -8,6 +8,8 @@ const { db, getSettings, nextNumber } = require('./db');
 const { HttpError } = require('./util');
 
 const LABELS = { pending: 'Pending', processing: 'Processing', ready: 'Ready for Collection', partial: 'Partially Collected', collected: 'Fully Collected', cancelled: 'Cancelled' };
+const isPaused = (o) => !!o.paused_at && ['pending', 'processing'].includes(o.status);
+const labelOf = (o) => (isPaused(o) ? 'On Hold' : LABELS[o.status]);
 const r3 = (n) => Math.round((Number(n) + Number.EPSILON) * 1000) / 1000;
 const now = () => db.prepare("SELECT datetime('now','localtime') t").get().t;
 
@@ -28,20 +30,24 @@ function createForSale(saleId, userId) {
 }
 
 function load(id) {
-  const o = db.prepare(`SELECT k.*, s.number AS sale_number, s.created_at AS sold_at, COALESCE(c.name, 'Walk-in') AS customer, u.full_name AS cashier,
+  const o = db.prepare(`SELECT k.*, s.number AS sale_number, s.created_at AS sold_at, s.total AS sale_total, COALESCE(c.name, 'Walk-in') AS customer, c.phone AS customer_phone, u.full_name AS cashier,
+                               (SELECT GROUP_CONCAT(DISTINCT method) FROM payments WHERE sale_id = s.id) AS methods, hu.full_name AS paused_by_name,
                                pu.full_name AS processing_by_name, ru.full_name AS ready_by_name, cu.full_name AS collected_by_name
                         FROM kitchen_orders k JOIN sales s ON s.id = k.sale_id JOIN users u ON u.id = s.user_id LEFT JOIN customers c ON c.id = s.customer_id
                         LEFT JOIN users pu ON pu.id = k.processing_by LEFT JOIN users ru ON ru.id = k.ready_by LEFT JOIN users cu ON cu.id = k.collected_by
+                        LEFT JOIN users hu ON hu.id = k.paused_by
                         WHERE k.id = ?`).get(id);
   if (!o) throw new HttpError(404, 'Order not found');
-  o.label = LABELS[o.status];
-  o.items = db.prepare('SELECT id, sku, name, qty, collected_qty FROM kitchen_order_items WHERE order_id = ? ORDER BY id').all(id);
+  o.paused = isPaused(o);
+  o.label = labelOf(o);
+  o.items = db.prepare(`SELECT i.id, i.sku, i.name, i.qty, i.collected_qty, x.price, x.total FROM kitchen_order_items i
+                        LEFT JOIN sale_items x ON x.id = i.sale_item_id WHERE i.order_id = ? ORDER BY i.id`).all(id);
   return o;
 }
 
 function withItems(rows) {
   const items = db.prepare('SELECT id, order_id, sku, name, qty, collected_qty FROM kitchen_order_items WHERE order_id IN (' + (rows.map(() => '?').join(',') || 'NULL') + ') ORDER BY id').all(...rows.map((r) => r.id));
-  rows.forEach((r) => { r.label = LABELS[r.status]; r.items = items.filter((i) => i.order_id === r.id); });
+  rows.forEach((r) => { r.paused = isPaused(r); r.label = labelOf(r); r.items = items.filter((i) => i.order_id === r.id); });
   return rows;
 }
 
@@ -61,11 +67,39 @@ function setStatus(id, to, user) {
   return db.transaction(() => {
     const o = db.prepare('SELECT * FROM kitchen_orders WHERE id = ?').get(id);
     if (!o) throw new HttpError(404, 'Order not found');
+    if (isPaused(o)) throw new HttpError(409, `The order is on hold (${o.pause_reason}). Resume it first.`);
     const ok = (o.status === 'pending' && to === 'processing') || (o.status === 'processing' && to === 'ready');
     if (!ok) throw new HttpError(409, o.status === to ? `The order is already ${LABELS[to]}.` : `An order that is ${LABELS[o.status]} cannot be set to ${LABELS[to] || to}.`);
     if (to === 'processing') db.prepare('UPDATE kitchen_orders SET status = ?, processing_at = ?, processing_by = ? WHERE id = ?').run(to, now(), user.id, id);
     else db.prepare('UPDATE kitchen_orders SET status = ?, ready_at = ?, ready_by = ? WHERE id = ?').run(to, now(), user.id, id);
     event(id, to, user.id);
+    return load(id);
+  })();
+}
+
+/** Kitchen staff put a Pending or Processing order on hold, saying why. It cannot move on until resumed. */
+function pause(id, reason, user) {
+  const why = String(reason || '').trim().slice(0, 200);
+  return db.transaction(() => {
+    const o = db.prepare('SELECT * FROM kitchen_orders WHERE id = ?').get(id);
+    if (!o) throw new HttpError(404, 'Order not found');
+    if (!['pending', 'processing'].includes(o.status)) throw new HttpError(409, `An order that is ${LABELS[o.status]} cannot be paused.`);
+    if (o.paused_at) throw new HttpError(409, 'The order is already on hold.');
+    if (!why) throw new HttpError(400, 'Enter the reason for holding the order');
+    db.prepare('UPDATE kitchen_orders SET paused_at = ?, paused_by = ?, pause_reason = ? WHERE id = ?').run(now(), user.id, why, id);
+    event(id, 'paused', user.id, why);
+    return load(id);
+  })();
+}
+
+/** Take an order off hold; it carries on from where it was. */
+function resume(id, user) {
+  return db.transaction(() => {
+    const o = db.prepare('SELECT * FROM kitchen_orders WHERE id = ?').get(id);
+    if (!o) throw new HttpError(404, 'Order not found');
+    if (!isPaused(o)) throw new HttpError(409, 'The order is not on hold.');
+    db.prepare('UPDATE kitchen_orders SET paused_at = NULL, paused_by = NULL, pause_reason = NULL WHERE id = ?').run(id);
+    event(id, 'resumed', user.id);
     return load(id);
   })();
 }
@@ -116,10 +150,10 @@ function onVoid(saleId, userId) {
   if (!o || o.status === 'cancelled') return;
   const taken = db.prepare('SELECT COALESCE(SUM(collected_qty),0) q FROM kitchen_order_items WHERE order_id = ?').get(o.id).q;
   if (taken > 0) throw new HttpError(400, `Order ${o.number} has already been ${o.status === 'collected' ? 'collected' : 'partly collected'}, so this sale can no longer be voided.`);
-  db.prepare("UPDATE kitchen_orders SET status = 'cancelled' WHERE id = ?").run(o.id);
+  db.prepare("UPDATE kitchen_orders SET status = 'cancelled', paused_at = NULL, paused_by = NULL, pause_reason = NULL WHERE id = ?").run(o.id);
   event(o.id, 'cancelled', userId, 'Sale voided');
 }
 
 const orderNumberForSale = (saleId) => (db.prepare('SELECT number FROM kitchen_orders WHERE sale_id = ?').get(saleId) || {}).number || null;
 
-module.exports = { LABELS, enabled, createForSale, load, board, setStatus, collect, onVoid, orderNumberForSale };
+module.exports = { LABELS, enabled, createForSale, load, board, setStatus, pause, resume, collect, onVoid, orderNumberForSale };

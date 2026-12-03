@@ -839,7 +839,7 @@ PAGES.sales = {
 };
 
 /* ---------- Kitchen: orders move Pending -> Processing -> Ready for Collection -> (Partially) Collected ---------- */
-const KITCHEN_COLS = [['pending', 'Pending'], ['processing', 'Processing'], ['ready', 'Ready for Collection'], ['partial', 'Partially Collected']];
+const KITCHEN_COLS = [['pending', 'Pending'], ['processing', 'Processing'], ['paused', 'On Hold'], ['ready', 'Ready for Collection'], ['partial', 'Partially Collected']];
 function ageText(from, nowStr) {
   const m = Math.max(0, Math.round((new Date(String(nowStr).replace(' ', 'T')) - new Date(String(from).replace(' ', 'T'))) / 60000));
   return { m, text: m < 1 ? 'just now' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min` };
@@ -874,18 +874,79 @@ async function collectDialog(order, after) {
   body.addEventListener('input', (e) => { if (e.target.type === 'number') $('input[type=checkbox]', e.target.closest('tr')).checked = Number(e.target.value) > 0; });
 }
 
-async function orderDetails(id) {
+const KITCHEN_EVENTS = { pending: 'Pending', processing: 'Processing', paused: 'Put on hold', resumed: 'Resumed', ready: 'Ready for Collection', partial: 'Partially Collected', collected: 'Fully Collected', cancelled: 'Cancelled' };
+
+/** The buttons an order offers to this user, in a card or in the details window. */
+function kitchenButtons(o) {
+  const canProcess = has('kitchen.process'), canCollect = has('kitchen.collect');
+  const acts = [];
+  if (o.paused) { if (canProcess) acts.push('<button class="btn primary" data-do="resume">▶ Resume</button>'); return acts.join(''); }
+  if (o.status === 'pending' && canProcess) acts.push('<button class="btn primary" data-do="processing">Start processing</button>');
+  if (o.status === 'processing' && canProcess) acts.push('<button class="btn primary" data-do="ready">Mark ready for collection</button>');
+  if (['pending', 'processing'].includes(o.status) && canProcess) acts.push('<button class="btn" data-do="pause">⏸ Pause</button>');
+  if (['ready', 'partial'].includes(o.status) && canCollect) acts.push(`<button class="btn primary" data-do="full">✓ Fully collected</button><button class="btn" data-do="part">${o.status === 'partial' ? 'Collect more…' : 'Partial collection…'}</button>`);
+  return acts.join('');
+}
+
+/** Run one of those buttons; `after` refreshes whatever showed the order. */
+async function kitchenAction(act, o, after) {
+  const id = o.id;
+  try {
+    if (act === 'processing' || act === 'ready') { await api.post(`/kitchen/orders/${id}/status`, { status: act }); toast(act === 'ready' ? `${o.number} is ready for collection` : `${o.number} is being processed`, 'ok'); }
+    else if (act === 'resume') { await api.post(`/kitchen/orders/${id}/resume`); toast(`${o.number} resumed`, 'ok'); }
+    else if (act === 'pause') {
+      return formModal({
+        title: `Pause ${o.number}`, submitLabel: 'Put on hold',
+        fields: [{ name: 'reason', label: 'Reason for holding the order', type: 'textarea', rows: 3, required: true, full: true, help: 'Shown on the order to the kitchen and the cashier.' }],
+        onSubmit: async (v) => { await api.post(`/kitchen/orders/${id}/pause`, v); toast(`${o.number} is on hold`, 'ok'); after(); },
+      });
+    } else if (act === 'full') {
+      if (!(await confirmDialog({ title: 'Fully collected', message: `Mark ${o.number} as fully collected? The customer has taken everything${o.status === 'partial' ? ' that was still outstanding' : ''}.`, confirmLabel: 'Fully collected' }))) return;
+      await api.post(`/kitchen/orders/${id}/collect`, { all: true }); toast(`${o.number} fully collected`, 'ok');
+    } else if (act === 'part') return collectDialog(o, after);
+  } catch (err) { fail(err); }
+  after();
+}
+
+/** Everything about one order, with its actions. */
+async function orderDetails(id, onChange) {
   let o;
   try { o = await api.get('/kitchen/orders/' + id); } catch (e) { return fail(e); }
-  modal({ title: `Order ${o.number}`, size: 'mid', footer: false, body: `<dl class="kv"><dt>Status</dt><dd><span class="badge ${o.status}">${esc(o.label)}</span></dd><dt>Sale</dt><dd>${esc(o.sale_number)} · ${esc(o.customer)} · cashier ${esc(o.cashier)}</dd></dl>
-    <div class="table-wrap" style="margin:12px 0"><table class="dt"><thead><tr><th>Item</th><th class="num">Ordered</th><th class="num">Collected</th></tr></thead><tbody>${o.items.map((i) => `<tr><td>${esc(i.name)}</td><td class="num">${fmt.num(i.qty)}</td><td class="num">${fmt.num(i.collected_qty)}</td></tr>`).join('')}</tbody></table></div>
-    <h3>History</h3>${o.events.map((e) => `<div class="list-row"><span><b>${esc(({ pending: 'Pending', processing: 'Processing', ready: 'Ready for Collection', partial: 'Partially Collected', collected: 'Fully Collected', cancelled: 'Cancelled' })[e.status])}</b>${e.note ? ` <span class="muted small">${esc(e.note)}</span>` : ''}</span><span class="muted small">${esc(fmt.dt(e.at))}${e.by ? ' · ' + esc(e.by) : ''}</span></div>`).join('')}` });
+  const m = modal({ title: `Order ${o.number}`, size: 'mid', footer: '' });
+  const draw = () => {
+    m.body.innerHTML = `
+      ${o.paused ? `<div class="hold-note"><b>On hold</b> — ${esc(o.pause_reason)}<div class="small">by ${esc(o.paused_by_name || '—')} · ${esc(fmt.dt(o.paused_at))}</div></div>` : ''}
+      <dl class="kv">
+        <dt>Status</dt><dd><span class="badge ${o.paused ? 'paused' : o.status}">${esc(o.label)}</span></dd>
+        <dt>Order placed</dt><dd>${esc(fmt.dt(o.created_at))}</dd><dt>Sale</dt><dd>${esc(o.sale_number)}</dd><dt>Cashier</dt><dd>${esc(o.cashier)}</dd>
+        <dt>Customer</dt><dd>${esc(o.customer)}${o.customer_phone ? ` <span class="muted small">${esc(o.customer_phone)}</span>` : ''}</dd>
+        <dt>Paid by</dt><dd>${esc(String(o.methods || '').split(',').filter(Boolean).map((x) => methodOf(x).label).join(', ') || '—')}</dd>
+        ${o.processing_by_name ? `<dt>Processing</dt><dd>${esc(o.processing_by_name)} · ${esc(fmt.dt(o.processing_at))}</dd>` : ''}
+        ${o.ready_by_name ? `<dt>Ready</dt><dd>${esc(o.ready_by_name)} · ${esc(fmt.dt(o.ready_at))}</dd>` : ''}
+        ${o.collected_by_name ? `<dt>Collected</dt><dd>${esc(o.collected_by_name)} · ${esc(fmt.dt(o.collected_at))}</dd>` : ''}
+      </dl>
+      <div class="table-wrap" style="margin:12px 0"><table class="dt"><thead><tr><th>Item</th><th class="num">Ordered</th><th class="num">Collected</th><th class="num">To go</th><th class="num">Price</th><th class="num">Total</th></tr></thead><tbody>
+        ${o.items.map((i) => `<tr><td>${esc(i.name)}<div class="muted small">${esc(i.sku || '')}</div></td><td class="num">${fmt.num(i.qty)}</td><td class="num">${fmt.num(i.collected_qty)}</td><td class="num"><b>${fmt.num(Math.max(i.qty - i.collected_qty, 0))}</b></td><td class="num">${fmt.money(i.price)}</td><td class="num">${fmt.money(i.total)}</td></tr>`).join('')}
+        <tr><td colspan="5" class="num"><b>Order total</b></td><td class="num"><b>${fmt.money(o.sale_total)}</b></td></tr></tbody></table></div>
+      <h3>History</h3>${o.events.map((e) => `<div class="list-row"><span><b>${esc(KITCHEN_EVENTS[e.status] || e.status)}</b>${e.note ? ` <span class="muted small">${esc(e.note)}</span>` : ''}</span><span class="muted small">${esc(fmt.dt(e.at))}${e.by ? ' · ' + esc(e.by) : ''}</span></div>`).join('')}`;
+    m.foot.innerHTML = kitchenButtons(o) + '<button class="btn" data-close-details>Close</button>';
+  };
+  const reload = async () => {
+    if (onChange) onChange();
+    if (!m.el.isConnected) return;
+    try { o = await api.get('/kitchen/orders/' + id); draw(); } catch (e) { fail(e); }
+  };
+  m.foot.addEventListener('click', (e) => {
+    if (e.target.closest('[data-close-details]')) return m.close();
+    const b = e.target.closest('[data-do]'); if (b) kitchenAction(b.dataset.do, o, reload);
+  });
+  draw();
 }
 
 PAGES.kitchen = {
   title: 'Kitchen', icon: '♨', perm: 'kitchen.view', group: 'Sales',
   async render(view) {
-    const canProcess = has('kitchen.process'), canCollect = has('kitchen.collect');
+    const canProcess = has('kitchen.process');
     const el = section(view, `<div class="card-head"><div><h2>Kitchen orders</h2><div class="muted small" id="ksub">Updates every few seconds.</div></div>
       <span class="seg" role="group" aria-label="View"><button class="btn on" data-v="board">Board</button><button class="btn" data-v="list">All orders</button></span></div><div id="kbody"></div>`);
     const body = $('#kbody', el);
@@ -894,21 +955,17 @@ PAGES.kitchen = {
     const cardHtml = (o, now) => {
       const age = ageText(o.created_at, now);
       const lines = o.items.map((i) => { const left = i.qty - i.collected_qty; return `<li class="${left <= 0.0005 ? 'got' : ''}"><b>${fmt.num(i.qty)} ×</b> ${esc(i.name)}${i.collected_qty > 0 ? ` <span class="muted small">(${fmt.num(i.collected_qty)} collected${left > 0.0005 ? `, ${fmt.num(left)} to go` : ''})</span>` : ''}</li>`; }).join('');
-      const acts = [];
-      if (o.status === 'pending' && canProcess) acts.push(`<button class="btn primary" data-do="processing">Start processing</button>`);
-      if (o.status === 'processing' && canProcess) acts.push(`<button class="btn primary" data-do="ready">Mark ready for collection</button>`);
-      if (['ready', 'partial'].includes(o.status) && canCollect) acts.push(`<button class="btn primary" data-do="full">✓ Fully collected</button><button class="btn" data-do="part">${o.status === 'partial' ? 'Collect more…' : 'Partial collection…'}</button>`);
-      return `<div class="korder ${o.status}${seen && !seen.has(o.id) ? ' fresh' : ''}" data-id="${o.id}">
+      const acts = kitchenButtons(o);
+      return `<div class="korder ${o.paused ? 'paused' : o.status}${seen && !seen.has(o.id) ? ' fresh' : ''}" data-id="${o.id}" tabindex="0" role="button" aria-label="Order ${esc(o.number)}: show details">
         <div class="kh"><b>${esc(o.number)}</b><span class="age ${age.m > 20 ? 'bad' : age.m > 10 ? 'warn' : ''}">${age.text}</span></div>
         <div class="muted small">Sale ${esc(o.sale_number)} · ${esc(o.customer)} · ${esc(o.cashier)}${o.processing_by_name ? ` · cooking: ${esc(o.processing_by_name)}` : ''}</div>
-        <ul class="kitems">${lines}</ul>${acts.length ? `<div class="kacts">${acts.join('')}</div>` : ''}
-        <a href="#" class="small" data-do="info">History</a></div>`;
+        ${o.paused ? `<div class="hold-note small"><b>On hold:</b> ${esc(o.pause_reason)}</div>` : ''}<ul class="kitems">${lines}</ul>${acts ? `<div class="kacts">${acts}</div>` : ''}</div>`;
     };
 
     const draw = () => {
       if (!data) return;
       body.innerHTML = `<div class="kboard">${KITCHEN_COLS.map(([st, label]) => {
-        const rows = data.open.filter((o) => o.status === st);
+        const rows = data.open.filter((o) => (o.paused ? 'paused' : o.status) === st);
         return `<section class="kcol ${st}"><h3>${label} <span class="badge">${rows.length}</span></h3>${rows.map((o) => cardHtml(o, data.now)).join('') || '<div class="muted small kempty">None</div>'}</section>`;
       }).join('')}</div>
       <details class="kdone"><summary>Fully collected today (${data.done.length})</summary>${data.done.map((o) => `<div class="list-row"><span><b>${esc(o.number)}</b> <span class="muted small">${esc(o.customer)} · ${o.items.map((i) => `${fmt.num(i.qty)} × ${esc(i.name)}`).join(', ')}</span></span><span class="muted small">${esc(fmt.dt(o.collected_at))}</span></div>`).join('') || '<div class="muted small">Nothing yet.</div>'}</details>`;
@@ -926,28 +983,22 @@ PAGES.kitchen = {
       } catch (e) { if (!quiet) fail(e); }
     };
 
-    body.addEventListener('click', async (e) => {
-      const a = e.target.closest('[data-do]'); if (!a) return;
-      e.preventDefault();
-      const card = a.closest('.korder'); const id = Number(card.dataset.id); const o = data.open.find((x) => x.id === id);
-      const act = a.dataset.do;
-      try {
-        if (act === 'info') return orderDetails(id);
-        if (act === 'processing' || act === 'ready') { busy = true; await api.post(`/kitchen/orders/${id}/status`, { status: act }); toast(act === 'ready' ? `${o.number} is ready for collection` : `${o.number} is being processed`, 'ok'); }
-        else if (act === 'full') {
-          if (!(await confirmDialog({ title: 'Fully collected', message: `Mark ${o.number} as fully collected? The customer has taken everything${o.status === 'partial' ? ' that was still outstanding' : ''}.`, confirmLabel: 'Fully collected' }))) return;
-          busy = true; await api.post(`/kitchen/orders/${id}/collect`, { all: true }); toast(`${o.number} fully collected`, 'ok');
-        } else if (act === 'part') { collectDialog(o, () => load()); return; }
-      } catch (err) { fail(err); }
-      busy = false; load();
-    });
+    const openCard = async (card, target) => {
+      const id = Number(card.dataset.id); const o = data.open.find((x) => x.id === id);
+      const btnEl = target.closest('[data-do]');
+      if (!btnEl) return orderDetails(id, () => load(true));   // a click anywhere else on the order opens its details
+      busy = true;
+      try { await kitchenAction(btnEl.dataset.do, o, () => { busy = false; load(); }); } finally { busy = false; }
+    };
+    body.addEventListener('click', (e) => { const card = e.target.closest('.korder'); if (card) openCard(card, e.target); });
+    body.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.classList.contains('korder')) { e.preventDefault(); openCard(e.target, e.target); } });
 
     const showList = () => {
       body.innerHTML = '<div id="kt"></div>';
       new DataTable($('#kt', body), {
         dataset: 'kitchen_orders', searchPlaceholder: 'Search order #, sale #, customer, staff…',
-        filters: [{ param: 'status', label: 'Status', options: [['pending', 'Pending'], ['processing', 'Processing'], ['ready', 'Ready for Collection'], ['partial', 'Partially Collected'], ['collected', 'Fully Collected'], ['cancelled', 'Cancelled']].map(([value, label]) => ({ value, label })) }, ...dateFilters()],
-        cell: { number: (v) => `<b>${esc(v)}</b>` }, actions: () => btn('view', 'Details'), onAction: (a, r) => orderDetails(r.id),
+        filters: [{ param: 'status', label: 'Status', options: [['pending', 'Pending'], ['processing', 'Processing'], ['paused', 'On Hold'], ['ready', 'Ready for Collection'], ['partial', 'Partially Collected'], ['collected', 'Fully Collected'], ['cancelled', 'Cancelled']].map(([value, label]) => ({ value, label })) }, ...dateFilters()],
+        cell: { number: (v) => `<b>${esc(v)}</b>` }, actions: () => btn('view', 'Details'), onAction: (a, r, t) => orderDetails(r.id, () => t.reload()),
       });
     };
     $$('[data-v]', el).forEach((b) => b.addEventListener('click', () => {

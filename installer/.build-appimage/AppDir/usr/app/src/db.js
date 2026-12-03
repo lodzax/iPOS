@@ -284,6 +284,9 @@ CREATE TABLE IF NOT EXISTS kitchen_events (
 );
 CREATE INDEX IF NOT EXISTS idx_kitchen_events_order ON kitchen_events(order_id);
 `);
+// an order can be put on hold (paused) with a reason; it keeps its status underneath
+for (const [col, ddl] of [['paused_at', 'TEXT'], ['paused_by', 'INTEGER'], ['pause_reason', 'TEXT']])
+  if (!db.prepare('PRAGMA table_info(kitchen_orders)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE kitchen_orders ADD COLUMN ${col} ${ddl}`);
 
 // users.role used to allow only admin/manager/cashier; rebuild the table (same data) so the Stock Controller role fits.
 if (!db.prepare("SELECT sql FROM sqlite_master WHERE name = 'users'").get().sql.includes("'kitchen'")) {
