@@ -19,7 +19,7 @@ Optional demo data (products, customers, suppliers, two weeks of sales and demo 
 
 ```bash
 npm run seed         # only on an empty database; change the passwords afterwards
-npm test             # 89 end-to-end API checks on a throw-away database
+npm test             # 90 end-to-end API checks on a throw-away database
 ```
 
 | Variable | Default | Purpose |
@@ -117,3 +117,8 @@ Every sale also creates a **kitchen order** (switch this off with *Settings → 
 - The receipt shows the **Order #**; each order keeps a history of who did what and when, and *All orders* lists them with filters (also a PDF/Excel report).
 - Voiding a sale cancels its order, unless the customer has already collected some of it (then the void is refused).
 - Existing sales from before this version have no orders. Kitchen Staff users are taken straight to the Kitchen page when they sign in.
+
+### Order details and putting an order on hold
+
+- Click (or press Enter on) any order card to open its **details**: status, sale, cashier, customer and phone, how it was paid, items with ordered / collected / still to go, prices and total, the full history, and the same action buttons as the card.
+- Kitchen staff (`kitchen.process`) can **Pause** a Pending or Processing order; a **reason is required** and shows on the card (in the **On Hold** column) and in the details. A held order cannot move on until **Resume** is pressed, after which it continues from where it was. Pauses and resumes, with who and why, are kept in the order's history; *All orders* can be filtered by On Hold and includes the hold reason.

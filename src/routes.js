@@ -376,6 +376,8 @@ api.get('/kitchen/orders/:id', P('kitchen.view'), (req, res) => {
   res.json(o);
 });
 api.post('/kitchen/orders/:id/status', P('kitchen.process'), (req, res) => res.json(kitchen.setStatus(id(req), String((req.body || {}).status || ''), req.user)));
+api.post('/kitchen/orders/:id/pause', P('kitchen.process'), (req, res) => res.json(kitchen.pause(id(req), (req.body || {}).reason, req.user)));
+api.post('/kitchen/orders/:id/resume', P('kitchen.process'), (req, res) => res.json(kitchen.resume(id(req), req.user)));
 api.post('/kitchen/orders/:id/collect', P('kitchen.collect'), (req, res) => res.json(kitchen.collect(id(req), req.body || {}, req.user)));
 
 /* ---------- prepaid customer accounts ---------- */
