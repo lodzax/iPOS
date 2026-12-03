@@ -6,3 +6,4 @@ data
 installer/.cache
 installer/.build
 installer/dist
+installer/.build-appimage
