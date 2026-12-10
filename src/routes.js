@@ -398,7 +398,7 @@ api.delete('/currencies/:code', P('settings.manage'), (req, res) => res.json(cur
 const SETTING_KEYS = {
   business_name: 'string', business_address: 'string', business_phone: 'string', business_email: 'string', business_tin: 'string',
   business_vat: 'string', vat_rate: 'percent', receipt_footer: 'string', max_cashier_discount_pct: 'percent',
-  allow_negative_stock: 'bool', kitchen_enabled: 'bool', fiscal_device_serial: 'string', fiscal_day: 'string', public_url: 'url', theme_brand: 'color', theme_bg: 'color', theme_side: 'color',
+  allow_negative_stock: 'bool', kitchen_enabled: 'bool', receipt_change_usd_zar: 'bool', fiscal_device_serial: 'string', fiscal_day: 'string', public_url: 'url', theme_brand: 'color', theme_bg: 'color', theme_side: 'color',
 };
 const APP_VERSION = require('../package.json').version;
 api.get('/settings', (req, res) => res.json({ ...getSettings(), app_version: APP_VERSION }));

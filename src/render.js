@@ -2,7 +2,7 @@
 const QRCode = require('qrcode');
 const verify = require('./verify');
 const { esc, fmtMoney } = require('./util');
-const { METHOD_LABELS, qrPayload, equivalents, sym, rview } = require('./pdf');
+const { METHOD_LABELS, qrPayload, equivalents, sym, rview, changeBoth } = require('./pdf');
 
 const n3 = (n) => String(Number(Number(n).toFixed(3)));
 
@@ -11,6 +11,14 @@ function page({ title, body, css, autoPrint }) {
 <title>${esc(title)}</title><link rel="stylesheet" href="/css/print.css"><style>${css || ''}</style></head>
 <body>${body}<div class="noprint bar"><button id="printBtn">Print</button><button id="closeBtn">Close</button></div>
 <script src="/js/print.js"${autoPrint ? ' data-auto="1"' : ''}></script></body></html>`;
+}
+
+const changeRow = (code, symbol, amt) => `<div class="r b"><span>Change (${esc(code)})</span><span>${esc(symbol)} ${fmtMoney(amt)}</span></div>`;
+/** Cash change on the receipt: USD and ZAR by default (plus the sale's own currency when it is another one). */
+function changeHtml(s, rv) {
+  const both = changeBoth(s);
+  if (!both) return rv.cashChange > 0.004 ? changeRow(rv.code, rv.symbol, rv.cashChange) : '';
+  return (['USD', 'ZAR'].includes(rv.code) ? '' : changeRow(rv.code, rv.symbol, rv.cashChange)) + both.map((c) => changeRow(c.code, c.symbol, c.amount)).join('');
 }
 
 async function receiptHtml(s, autoPrint, origin, copy) {
@@ -41,7 +49,7 @@ async function receiptHtml(s, autoPrint, origin, copy) {
     <div class="r big"><span>TOTAL (${esc(rv.code)})</span><span>${esc(rv.symbol)} ${rv.fm(s.total)}</span></div>
     ${rv.foreign ? `<div class="r"><span>Total (USD)</span><span>$ ${fmtMoney(s.total)}</span></div><div class="r"><span>Exchange rate</span><span>1 USD = ${n3(rv.rate)} ${esc(rv.code)}</span></div>` : equivalents(s).map((e) => `<div class="r"><span>Total (${esc(e.code)} @ ${n3(e.rate)})</span><span>${esc(e.symbol)} ${fmtMoney(e.amount)}</span></div>`).join('')}
     <hr>${pays}
-    ${rv.cashChange > 0.004 ? `<div class="r b"><span>Change (${esc(rv.code)})</span><span>${esc(rv.symbol)} ${fmtMoney(rv.cashChange)}</span></div>` : ''}
+    ${changeHtml(s, rv)}
     ${s.change_prepaid > 0 ? `<div class="r b"><span>Change to prepaid acct</span><span>${esc(rv.symbol)} ${fmtMoney(rv.prepaidChange)}${rv.foreign ? ` ($${fmtMoney(s.change_prepaid)})` : ''}</span></div>` : ''}
     <hr><div class="c small">Prices include VAT. [A] standard rated, [B] zero rated/exempt</div>${vat}
     <hr><div class="c small b">Scan to verify this receipt</div><div class="qrbox">${qr}</div><div class="c small">Code: <b>${esc(v.code)}</b></div>
@@ -69,7 +77,7 @@ async function invoiceHtml(s, autoPrint) {
     <div class="bill"><b>BILL TO</b><br>${esc(f.buyer_name || 'Walk-in customer')}<div class="muted">${esc(f.buyer_address || '')}
       ${f.buyer_tin ? ` &nbsp;TIN: ${esc(f.buyer_tin)}` : ''}${f.buyer_vat ? ` &nbsp;VAT No: ${esc(f.buyer_vat)}` : ''}</div></div>
     <table class="items"><thead><tr><th>Description</th><th class="r">Qty</th><th class="r">Unit price</th><th class="r">VAT %</th><th class="r">VAT</th><th class="r">Total (incl.)</th></tr></thead><tbody>${rows}</tbody></table>
-    <div class="foot"><div class="pay"><b>PAYMENT</b>${pays}${s.change_usd - (s.change_prepaid || 0) > 0.004 ? `<div>Change given: $${fmtMoney(s.change_usd - s.change_prepaid)}</div>` : ''}${s.change_prepaid > 0 ? `<div>Change credited to prepaid account: $${fmtMoney(s.change_prepaid)}</div>` : ''}</div>
+    <div class="foot"><div class="pay"><b>PAYMENT</b>${pays}${(() => { const b = changeBoth(s); return b ? `<div>Change given: ${b.map((c) => `${esc(c.symbol)} ${fmtMoney(c.amount)} ${c.code}`).join(' / ')}</div>` : (s.change_usd - (s.change_prepaid || 0) > 0.004 ? `<div>Change given: $${fmtMoney(s.change_usd - s.change_prepaid)}</div>` : ''); })()}${s.change_prepaid > 0 ? `<div>Change credited to prepaid account: $${fmtMoney(s.change_prepaid)}</div>` : ''}</div>
       <table class="tot"><tr><td>Subtotal (incl. VAT)</td><td class="r">${fmtMoney(s.subtotal)}</td></tr>
       ${s.discount > 0 ? `<tr><td>Discount</td><td class="r">-${fmtMoney(s.discount)}</td></tr>` : ''}${vat}
       <tr><td>Total VAT</td><td class="r">${fmtMoney(s.tax)}</td></tr>

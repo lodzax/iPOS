@@ -3,6 +3,7 @@
 
 const PAGES = {};
 
+const WORK_AREA_OPTIONS = ['VIP', 'Restaurant A', 'Restaurant B', 'Media'].map((value) => ({ value, label: value }));
 const STATUS = {
   product: [{ value: 'ok', label: 'In stock' }, { value: 'low', label: 'Low stock' }, { value: 'out', label: 'Out of stock' }],
   sale: [{ value: 'completed', label: 'Completed' }, { value: 'voided', label: 'Voided' }],
@@ -918,7 +919,7 @@ async function orderDetails(id, onChange) {
       ${o.paused ? `<div class="hold-note"><b>On hold</b> — ${esc(o.pause_reason)}<div class="small">by ${esc(o.paused_by_name || '—')} · ${esc(fmt.dt(o.paused_at))}</div></div>` : ''}
       <dl class="kv">
         <dt>Status</dt><dd><span class="badge ${o.paused ? 'paused' : o.status}">${esc(o.label)}</span></dd>
-        <dt>Order placed</dt><dd>${esc(fmt.dt(o.created_at))}</dd><dt>Sale</dt><dd>${esc(o.sale_number)}</dd><dt>Cashier</dt><dd>${esc(o.cashier)}</dd>
+        <dt>Order placed</dt><dd>${esc(fmt.dt(o.created_at))}</dd>${o.work_area ? `<dt>Area</dt><dd><b>${esc(o.work_area)}</b></dd>` : ''}<dt>Sale</dt><dd>${esc(o.sale_number)}</dd><dt>Cashier</dt><dd>${esc(o.cashier)}</dd>
         <dt>Customer</dt><dd>${esc(o.customer)}${o.customer_phone ? ` <span class="muted small">${esc(o.customer_phone)}</span>` : ''}</dd>
         <dt>Paid by</dt><dd>${esc(String(o.methods || '').split(',').filter(Boolean).map((x) => methodOf(x).label).join(', ') || '—')}</dd>
         ${o.processing_by_name ? `<dt>Processing</dt><dd>${esc(o.processing_by_name)} · ${esc(fmt.dt(o.processing_at))}</dd>` : ''}
@@ -958,6 +959,7 @@ PAGES.kitchen = {
       const acts = kitchenButtons(o);
       return `<div class="korder ${o.paused ? 'paused' : o.status}${seen && !seen.has(o.id) ? ' fresh' : ''}" data-id="${o.id}" tabindex="0" role="button" aria-label="Order ${esc(o.number)}: show details">
         <div class="kh"><b>${esc(o.number)}</b><span class="age ${age.m > 20 ? 'bad' : age.m > 10 ? 'warn' : ''}">${age.text}</span></div>
+        ${o.work_area ? `<div class="karea">${esc(o.work_area)}</div>` : ''}
         <div class="muted small">Sale ${esc(o.sale_number)} · ${esc(o.customer)} · ${esc(o.cashier)}${o.processing_by_name ? ` · cooking: ${esc(o.processing_by_name)}` : ''}</div>
         ${o.paused ? `<div class="hold-note small"><b>On hold:</b> ${esc(o.pause_reason)}</div>` : ''}<ul class="kitems">${lines}</ul>${acts ? `<div class="kacts">${acts}</div>` : ''}</div>`;
     };
@@ -968,7 +970,7 @@ PAGES.kitchen = {
         const rows = data.open.filter((o) => (o.paused ? 'paused' : o.status) === st);
         return `<section class="kcol ${st}"><h3>${label} <span class="badge">${rows.length}</span></h3>${rows.map((o) => cardHtml(o, data.now)).join('') || '<div class="muted small kempty">None</div>'}</section>`;
       }).join('')}</div>
-      <details class="kdone"><summary>Fully collected today (${data.done.length})</summary>${data.done.map((o) => `<div class="list-row"><span><b>${esc(o.number)}</b> <span class="muted small">${esc(o.customer)} · ${o.items.map((i) => `${fmt.num(i.qty)} × ${esc(i.name)}`).join(', ')}</span></span><span class="muted small">${esc(fmt.dt(o.collected_at))}</span></div>`).join('') || '<div class="muted small">Nothing yet.</div>'}</details>`;
+      <details class="kdone"><summary>Fully collected today (${data.done.length})</summary>${data.done.map((o) => `<div class="list-row"><span><b>${esc(o.number)}</b>${o.work_area ? ` <b>${esc(o.work_area)}</b>` : ''} <span class="muted small">${esc(o.customer)} · ${o.items.map((i) => `${fmt.num(i.qty)} × ${esc(i.name)}`).join(', ')}</span></span><span class="muted small">${esc(fmt.dt(o.collected_at))}</span></div>`).join('') || '<div class="muted small">Nothing yet.</div>'}</details>`;
       $('#ksub', el).textContent = `${data.open.length} open order${data.open.length === 1 ? '' : 's'} · updates every few seconds`;
     };
 
@@ -996,8 +998,8 @@ PAGES.kitchen = {
     const showList = () => {
       body.innerHTML = '<div id="kt"></div>';
       new DataTable($('#kt', body), {
-        dataset: 'kitchen_orders', searchPlaceholder: 'Search order #, sale #, customer, staff…',
-        filters: [{ param: 'status', label: 'Status', options: [['pending', 'Pending'], ['processing', 'Processing'], ['paused', 'On Hold'], ['ready', 'Ready for Collection'], ['partial', 'Partially Collected'], ['collected', 'Fully Collected'], ['cancelled', 'Cancelled']].map(([value, label]) => ({ value, label })) }, ...dateFilters()],
+        dataset: 'kitchen_orders', searchPlaceholder: 'Search order #, sale #, area, customer, staff…',
+        filters: [{ param: 'work_area', label: 'Area', options: WORK_AREA_OPTIONS }, { param: 'status', label: 'Status', options: [['pending', 'Pending'], ['processing', 'Processing'], ['paused', 'On Hold'], ['ready', 'Ready for Collection'], ['partial', 'Partially Collected'], ['collected', 'Fully Collected'], ['cancelled', 'Cancelled']].map(([value, label]) => ({ value, label })) }, ...dateFilters()],
         cell: { number: (v) => `<b>${esc(v)}</b>` }, actions: () => btn('view', 'Details'), onAction: (a, r, t) => orderDetails(r.id, () => t.reload()),
       });
     };
@@ -1289,6 +1291,7 @@ PAGES.settings = {
         ${f('max_cashier_discount_pct', 'Max discount % (users without the unlimited-discount permission)', 'number', 'step="0.01" min="0" max="100"')}
         <label class="check" style="align-self:end"><input type="checkbox" name="allow_negative_stock" ${s.allow_negative_stock === '1' ? 'checked' : ''}> Allow selling below zero stock</label>
         <label class="check" style="align-self:end"><input type="checkbox" name="kitchen_enabled" ${s.kitchen_enabled === '1' ? 'checked' : ''}> Send every sale to the Kitchen as an order</label>
+        <label class="check" style="align-self:end"><input type="checkbox" name="receipt_change_usd_zar" ${s.receipt_change_usd_zar !== '0' ? 'checked' : ''}> Show the change in both USD and ZAR on receipts and tax invoices</label>
         ${f('fiscal_device_serial', 'Fiscal device serial no.')}${f('fiscal_day', 'Current fiscal day')}
         <div class="full help">Fiscal fields appear on tax invoices. Exchange rates are managed under Currencies below.</div></div></div>
       <div style="grid-column:1/-1"><button class="btn primary" type="submit">Save settings</button></div></form>
@@ -1301,6 +1304,7 @@ PAGES.settings = {
       const body = Object.fromEntries(new FormData(e.target));
       body.allow_negative_stock = e.target.elements.allow_negative_stock.checked ? '1' : '0';
       body.kitchen_enabled = e.target.elements.kitchen_enabled.checked ? '1' : '0';
+      body.receipt_change_usd_zar = e.target.elements.receipt_change_usd_zar.checked ? '1' : '0';
       try { session.settings = await api.put('/settings', body); document.dispatchEvent(new Event('settings-changed')); toast('Settings saved', 'ok'); } catch (err) { fail(err); }
     });
   },

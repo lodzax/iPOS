@@ -313,6 +313,7 @@ const DEFAULT_SETTINGS = {
   business_tin: '',
   business_vat: '',
   zar_rate: '18.50',
+  receipt_change_usd_zar: '1', // show the change in both USD and ZAR on receipts and tax invoices
   kitchen_enabled: '1',     // every sale also becomes a kitchen order
   public_url: '',           // optional address for receipt QR codes, e.g. https://pos.example.com
   theme_brand: '#972828',   // maroon

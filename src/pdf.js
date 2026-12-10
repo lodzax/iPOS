@@ -16,6 +16,19 @@ function rview(s) {
   const cash = s.change_amount !== null && s.change_amount !== undefined ? s.change_amount : conv(s.change_usd - (s.change_prepaid || 0));
   return { code, rate, symbol, conv, fm, foreign: code !== 'USD', cashChange: cash, prepaidChange: conv(s.change_prepaid || 0) };
 }
+/**
+ * Cash change handed back, in USD and ZAR (on by default; Settings can turn it off). null when there is none or the setting is off.
+ * ZAR uses the rate recorded for the sale. Returns [{ code, symbol, amount }] in that order.
+ */
+function changeBoth(s) {
+  if (((s.settings || {}).receipt_change_usd_zar) === '0') return null;
+  const usd = round2((s.change_usd || 0) - (s.change_prepaid || 0));
+  if (!(usd > 0.004)) return null;
+  const rv = rview(s);
+  const zr = (s.rates || {}).ZAR || s.zar_rate || 0;
+  const zar = rv.code === 'ZAR' ? rv.cashChange : round2(usd * zr);
+  return [{ code: 'USD', symbol: '$', amount: rv.code === 'USD' ? rv.cashChange : usd }, { code: 'ZAR', symbol: sym(s, 'ZAR'), amount: zar }];
+}
 const equivalents = (s) => Object.entries(s.rates || {}).filter(([code]) => code !== 'USD').map(([code, r]) => ({ code, rate: r, symbol: sym(s, code), amount: s.total * r }));
 const INK = '#1f2933';
 const MUTED = '#6b7280';
@@ -163,7 +176,11 @@ function drawReceipt(doc, s) {
   for (const p of s.payments) {
     row(METHOD_LABELS[p.method] + (p.reference ? ` (${p.reference})` : ''), sym(s, p.currency) + ' ' + fmtMoney(p.tendered));
   }
-  if (rv.cashChange > 0.004) row(`Change (${rv.code})`, `${rv.symbol} ${fmtMoney(rv.cashChange)}`, { bold: true });
+  const both = changeBoth(s);
+  if (both) {
+    if (!['USD', 'ZAR'].includes(rv.code)) row(`Change (${rv.code})`, `${rv.symbol} ${fmtMoney(rv.cashChange)}`, { bold: true });
+    both.forEach((c) => row(`Change (${c.code})`, `${c.symbol} ${fmtMoney(c.amount)}`, { bold: true }));
+  } else if (rv.cashChange > 0.004) row(`Change (${rv.code})`, `${rv.symbol} ${fmtMoney(rv.cashChange)}`, { bold: true });
   if (s.change_prepaid > 0) row('Change to prepaid acct', `${rv.symbol} ${fmtMoney(rv.prepaidChange)}${rv.foreign ? ` ($${fmtMoney(s.change_prepaid)})` : ''}`, { bold: true });
   line();
   doc.font('Helvetica').fontSize(7.5).text('Prices include VAT.  [A] = standard rated, [B] = zero rated/exempt', m, doc.y, { width: w, align: 'center' });
@@ -298,7 +315,9 @@ async function invoicePdf(res, s) {
     doc.text(`${METHOD_LABELS[p.method]}${p.reference ? ` — ref ${p.reference}` : ''}: ${sym(s, p.currency)}${fmtMoney(p.tendered)}`, left, py, { width: W * 0.5 });
     py = doc.y + 2;
   }
-  if (s.change_usd - (s.change_prepaid || 0) > 0.004) { doc.text(`Change given: $${fmtMoney(s.change_usd - s.change_prepaid)}`, left, py); py = doc.y + 2; }
+  const invBoth = changeBoth(s);
+  if (invBoth) { doc.text(`Change given: ${invBoth.map((c) => `${c.symbol}${c.symbol.length > 1 ? ' ' : ''}${fmtMoney(c.amount)} ${c.code}`).join('  /  ')}`, left, py, { width: W * 0.5 }); py = doc.y + 2; }
+  else if (s.change_usd - (s.change_prepaid || 0) > 0.004) { doc.text(`Change given: $${fmtMoney(s.change_usd - s.change_prepaid)}`, left, py); py = doc.y + 2; }
   if (s.change_prepaid > 0) { doc.text(`Change credited to prepaid account: $${fmtMoney(s.change_prepaid)}`, left, py); py = doc.y + 2; }
 
   const qy = Math.max(y, py) + 16;
@@ -358,4 +377,4 @@ function purchaseOrderPdf(res, po, settings) {
   sendPdf(res, `${po.number}.pdf`, doc);
 }
 
-module.exports = { sendPdf, RW, tableReport, receiptPdf, invoicePdf, purchaseOrderPdf, qrPayload, METHOD_LABELS, equivalents, sym, fmtCell, rview };
+module.exports = { sendPdf, RW, tableReport, receiptPdf, invoicePdf, purchaseOrderPdf, qrPayload, METHOD_LABELS, equivalents, sym, fmtCell, rview, changeBoth };

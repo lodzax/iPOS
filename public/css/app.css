@@ -207,6 +207,7 @@ tr.voided td { text-decoration: line-through; color: var(--muted); } tr.voided t
 .korder.pending { border-left-color: var(--warn); } .korder.processing { border-left-color: var(--info); } .korder.ready { border-left-color: var(--ok); } .korder.partial { border-left-color: var(--brand); }
 .korder.fresh { animation: kflash 1.6s ease-out 2; }
 @keyframes kflash { 0% { box-shadow: 0 0 0 0 var(--warn); } 100% { box-shadow: 0 0 0 14px transparent; } }
+.karea { color: var(--brand); font-size: 14px; font-weight: 700; margin: 2px 0 4px; }
 .kh { display: flex; justify-content: space-between; align-items: baseline; font-size: 17px; }
 .age { font-size: 12px; font-weight: 700; color: var(--muted); } .age.warn { color: var(--warn); } .age.bad { color: var(--bad); }
 .kitems { list-style: none; margin: 8px 0; padding: 0; font-size: 15px; } .kitems li { padding: 2px 0; } .kitems li.got { text-decoration: line-through; color: var(--muted); }

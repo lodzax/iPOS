@@ -539,6 +539,26 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   const adminSale = await ok('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_usd', amount: 50 }] });
   assert.ok(!(await call('GET', `/api/sales/${adminSale.id}/receipt.html`)).data.includes('<span>Area</span>'));
   step('cashiers must pick a Restaurant/Work Area at sign-in; it is stored on their sales and printed in bold on receipts');
+  // change in USD and ZAR on receipts and tax invoices; work area on the kitchen board
+  await login('till1', 'Cashier#123');
+  const cz = await ok('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_usd', amount: 50 }] });
+  const czFull = await ok('GET', `/api/sales/${cz.id}`); const czRate = czFull.rates.ZAR; const czChange = Math.round(czFull.change_usd * 100) / 100;
+  const czRc = (await call('GET', `/api/sales/${cz.id}/receipt.html`)).data;
+  assert.ok(czRc.includes('<span>Change (USD)</span>') && czRc.includes('<span>Change (ZAR)</span>'));
+  assert.ok(czRc.includes(`R ${(Math.round(czChange * czRate * 100) / 100).toFixed(2)}`), 'ZAR change amount');
+  assert.strictEqual((await call('GET', `/api/sales/${cz.id}/receipt.pdf`, null, { raw: true })).status, 200);
+  const czInv = await ok('POST', `/api/sales/${cz.id}/invoice`, {});
+  const czInvHtml = (await call('GET', `/api/sales/${cz.id}/invoice.html`)).data;
+  assert.ok(/Change given: \$ ?[\d.,]+ USD \/ R? ?[\d.,]+ ZAR/.test(czInvHtml), 'invoice shows both');
+  assert.strictEqual((await call('GET', `/api/sales/${cz.id}/invoice.pdf`, null, { raw: true })).status, 200);
+  const kzo = (await ok('GET', '/api/kitchen/orders')).open.find((o) => o.number === cz.order_number);
+  assert.strictEqual(kzo.work_area, 'VIP'); assert.strictEqual((await ok('GET', `/api/kitchen/orders/${kzo.id}`)).work_area, 'VIP');
+  const kl = await ok('GET', '/api/data/kitchen_orders?work_area=VIP&q=VIP'); assert.ok(kl.rows.length >= 1 && kl.rows.every((r) => r.work_area === 'VIP'));
+  await login('admin', 'Admin#12345'); await ok('PUT', '/api/settings', { receipt_change_usd_zar: '0' });
+  const offRc = (await call('GET', `/api/sales/${cz.id}/receipt.html`)).data; assert.ok(offRc.includes('<span>Change (USD)</span>') && !offRc.includes('<span>Change (ZAR)</span>'));
+  assert.ok(!(await call('GET', `/api/sales/${cz.id}/invoice.html`)).data.includes(' ZAR'));
+  await ok('PUT', '/api/settings', { receipt_change_usd_zar: '1' });
+  step('receipt and tax invoice show change in USD and ZAR (switchable in Settings); kitchen shows the work area');
   await fail('PUT', `/api/users/${adm.id}/permissions`, { overrides: { 'pos.sell': 'deny' } }, 400); step('administrators cannot be restricted');
 
   console.log(`\nAll ${n} checks passed.`);

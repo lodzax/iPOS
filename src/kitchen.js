@@ -30,7 +30,7 @@ function createForSale(saleId, userId) {
 }
 
 function load(id) {
-  const o = db.prepare(`SELECT k.*, s.number AS sale_number, s.created_at AS sold_at, s.total AS sale_total, COALESCE(c.name, 'Walk-in') AS customer, c.phone AS customer_phone, u.full_name AS cashier,
+  const o = db.prepare(`SELECT k.*, s.number AS sale_number, s.work_area, s.created_at AS sold_at, s.total AS sale_total, COALESCE(c.name, 'Walk-in') AS customer, c.phone AS customer_phone, u.full_name AS cashier,
                                (SELECT GROUP_CONCAT(DISTINCT method) FROM payments WHERE sale_id = s.id) AS methods, hu.full_name AS paused_by_name,
                                pu.full_name AS processing_by_name, ru.full_name AS ready_by_name, cu.full_name AS collected_by_name
                         FROM kitchen_orders k JOIN sales s ON s.id = k.sale_id JOIN users u ON u.id = s.user_id LEFT JOIN customers c ON c.id = s.customer_id
@@ -53,7 +53,7 @@ function withItems(rows) {
 
 /** The board: every open order (oldest first) plus the orders fully collected today. */
 function board() {
-  const base = `SELECT k.*, s.number AS sale_number, COALESCE(c.name, 'Walk-in') AS customer, u.full_name AS cashier,
+  const base = `SELECT k.*, s.number AS sale_number, s.work_area, COALESCE(c.name, 'Walk-in') AS customer, u.full_name AS cashier,
                        pu.full_name AS processing_by_name, ru.full_name AS ready_by_name
                 FROM kitchen_orders k JOIN sales s ON s.id = k.sale_id JOIN users u ON u.id = s.user_id LEFT JOIN customers c ON c.id = s.customer_id
                 LEFT JOIN users pu ON pu.id = k.processing_by LEFT JOIN users ru ON ru.id = k.ready_by`;
