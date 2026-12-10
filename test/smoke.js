@@ -310,7 +310,7 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   step('session older than 24h auto-closes and produces a Z report');
   await ok('POST', '/api/session/open', { float_usd: 0 });
 
-  const login = async (u, pw) => { await ok('POST', '/api/auth/logout'); cookie = ''; return ok('POST', '/api/auth/login', { username: u, password: pw }); };
+  const login = async (u, pw) => { await ok('POST', '/api/auth/logout'); cookie = ''; return ok('POST', '/api/auth/login', { username: u, password: pw, work_area: 'VIP' }); };
   // CSV product import + price lists
   const csvText = ['SKU,Product,Category,Unit,Cost Price,Selling Price',
     'T1,Renamed Test Product 1,test cat,each,5,11.5', 'IMP-1,"_x0002_Widget, large",Brand New Cat,each,1.00,2.30',
@@ -345,7 +345,7 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   // roles
   await ok('POST', '/api/users', { username: 'till1', full_name: 'Till One', role: 'cashier', password: 'Cashier#123' });
   await ok('POST', '/api/auth/logout'); cookie = '';
-  await ok('POST', '/api/auth/login', { username: 'till1', password: 'Cashier#123' });
+  await ok('POST', '/api/auth/login', { username: 'till1', password: 'Cashier#123', work_area: 'VIP' });
   await ok('POST', '/api/session/open', { float_usd: 20 });
   await fail('GET', '/api/data/suppliers', null, 403); await fail('GET', '/api/data/stock_valuation', null, 403);
   await fail('POST', '/api/products', { sku: 'Z', name: 'Z', price: 1 }, 403); await fail('GET', '/api/users/1', null, 403);
@@ -520,6 +520,25 @@ const step = (name) => console.log(`  ✓ ${++n}. ${name}`);
   assert.deepStrictEqual(det.events.map((e) => e.status), ['pending', 'paused', 'resumed', 'processing', 'paused', 'resumed', 'ready']);
   assert.ok(det.events.some((e) => e.note === 'Oven fault'));
   await login('admin', 'Admin#12345'); step('orders can be paused with a reason and resumed; held orders cannot move on; full details with history');
+  // work area chosen at login
+  await ok('POST', '/api/auth/logout'); cookie = '';
+  await fail('POST', '/api/auth/login', { username: 'till1', password: 'Cashier#123' }, 400);
+  await fail('POST', '/api/auth/login', { username: 'till1', password: 'Cashier#123', work_area: 'Kitchen 9' }, 400);
+  await fail('POST', '/api/auth/login', { username: 'till1', password: 'wrong', work_area: 'VIP' }, 401);
+  assert.deepStrictEqual(await ok('GET', '/api/auth/work-areas'), ['VIP', 'Restaurant A', 'Restaurant B', 'Media']);
+  const waUser = await ok('POST', '/api/auth/login', { username: 'till1', password: 'Cashier#123', work_area: 'Restaurant B' });
+  assert.strictEqual(waUser.work_area, 'Restaurant B'); assert.strictEqual((await ok('GET', '/api/auth/me')).work_area, 'Restaurant B');
+  const waSale = await ok('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_usd', amount: 50 }] });
+  assert.strictEqual((await ok('GET', `/api/sales/${waSale.id}`)).work_area, 'Restaurant B');
+  assert.match((await call('GET', `/api/sales/${waSale.id}/receipt.html`)).data, /<div class="r b"><span>Area<\/span><span>Restaurant B<\/span>/);
+  assert.strictEqual((await call('GET', `/api/sales/${waSale.id}/receipt.pdf`, null, { raw: true })).status, 200);
+  await login('till1', 'Cashier#123'); await ok('POST', '/api/auth/login', { username: 'till1', password: 'Cashier#123', work_area: 'Media' });   // signing in again changes the area; earlier sales keep theirs
+  assert.strictEqual((await ok('GET', `/api/sales/${waSale.id}`)).work_area, 'Restaurant B');
+  const admUser = await login('admin', 'Admin#12345'); assert.strictEqual(admUser.work_area, null);
+  await ok('POST', '/api/auth/login', { username: 'admin', password: 'Admin#12345' });   // other roles need no area
+  const adminSale = await ok('POST', '/api/sales', { items: [{ product_id: p1.id, qty: 1 }], payments: [{ method: 'cash_usd', amount: 50 }] });
+  assert.ok(!(await call('GET', `/api/sales/${adminSale.id}/receipt.html`)).data.includes('<span>Area</span>'));
+  step('cashiers must pick a Restaurant/Work Area at sign-in; it is stored on their sales and printed in bold on receipts');
   await fail('PUT', `/api/users/${adm.id}/permissions`, { overrides: { 'pos.sell': 'deny' } }, 400); step('administrators cannot be restricted');
 
   console.log(`\nAll ${n} checks passed.`);

@@ -136,10 +136,11 @@ function createSale(body, user) {
       changeAmount = round2(Math.max(paidIn - round2(total * rates[saleCurrency]), 0));
     }
 
+    if (user.role === 'cashier' && !user.work_area) throw new HttpError(400, 'Sign out and sign in again, choosing your Restaurant/Work Area');
     const number = nextNumber('sale', 'S-');
     const saleId = db.prepare(
-      'INSERT INTO sales(number,customer_id,user_id,session_id,subtotal,discount,total,tax,zar_rate,change_usd,rates,change_prepaid,currency,change_amount) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
-    ).run(number, customerId, user.id, session.id, subtotal, discount, total, tax, rates.ZAR || 0, change, JSON.stringify(rates), toPrepaid ? change : 0, saleCurrency, changeAmount).lastInsertRowid;
+      'INSERT INTO sales(number,customer_id,user_id,session_id,subtotal,discount,total,tax,zar_rate,change_usd,rates,change_prepaid,currency,change_amount,work_area) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+    ).run(number, customerId, user.id, session.id, subtotal, discount, total, tax, rates.ZAR || 0, change, JSON.stringify(rates), toPrepaid ? change : 0, saleCurrency, changeAmount, user.work_area || null).lastInsertRowid;
 
     verify.assign(saleId);
     const insItem = db.prepare('INSERT INTO sale_items(sale_id,product_id,sku,name,qty,price,cost,tax_rate,discount,total,tax) VALUES (?,?,?,?,?,?,?,?,?,?,?)');

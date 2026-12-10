@@ -11,9 +11,11 @@ const perms = require('./perms');
 const SECRET = getSecret();
 const COOKIE = 'inv_token';
 const TTL_HOURS = 12;
+/** Where a cashier is working. Chosen at sign-in and printed on the receipts they issue, so customers collect from the right place. */
+const WORK_AREAS = ['VIP', 'Restaurant A', 'Restaurant B', 'Media'];
 
 const publicUser = (u) => ({
-  id: u.id, username: u.username, full_name: u.full_name, role: u.role, must_change: !!u.must_change, permissions: [...(u.perms || perms.effective(u))],
+  id: u.id, username: u.username, full_name: u.full_name, role: u.role, must_change: !!u.must_change, work_area: u.work_area || null, permissions: [...(u.perms || perms.effective(u))],
 });
 
 /** Populate req.user from the session cookie (401 if missing/invalid). */
@@ -21,10 +23,11 @@ function authenticate(req, res, next) {
   const token = req.cookies && req.cookies[COOKIE];
   if (!token) return next(new HttpError(401, 'Not signed in'));
   try {
-    const { id } = jwt.verify(token, SECRET);
+    const { id, area } = jwt.verify(token, SECRET);
     const user = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(id);
     if (!user) return next(new HttpError(401, 'Session expired'));
     user.perms = perms.effective(user);
+    user.work_area = user.role === 'cashier' && WORK_AREAS.includes(area) ? area : null;
     req.user = user;
     next();
   } catch {
@@ -63,19 +66,28 @@ const loginLimiter = rateLimit({
 });
 
 router.post('/login', loginLimiter, asyncH(async (req, res) => {
-  const { username, password } = req.body || {};
+  const { username, password, work_area } = req.body || {};
   const user = db.prepare('SELECT * FROM users WHERE username = ? AND active = 1').get(String(username || ''));
   // compare against a dummy hash when the user is unknown to keep timing similar
   const hash = user ? user.password_hash : '$2a$11$invalidinvalidinvalidinvalidinvalidinvalidinvalidinvalidi';
   const ok = await bcrypt.compare(String(password || ''), hash);
   if (!user || !ok) throw new HttpError(401, 'Invalid username or password');
-  const token = jwt.sign({ id: user.id }, SECRET, { expiresIn: `${TTL_HOURS}h` });
+  // cashiers say where they are working (checked only after the password, so the form does not reveal who is a cashier)
+  let area = null;
+  if (user.role === 'cashier') {
+    if (!WORK_AREAS.includes(work_area)) throw new HttpError(400, 'Select your Restaurant/Work Area');
+    area = work_area;
+  }
+  const token = jwt.sign({ id: user.id, area }, SECRET, { expiresIn: `${TTL_HOURS}h` });
   user.perms = perms.effective(user);
+  user.work_area = area;
   res.cookie(COOKIE, token, {
     httpOnly: true, sameSite: 'strict', secure: req.secure, maxAge: TTL_HOURS * 3600 * 1000,
   });
   res.json(publicUser(user));
 }));
+
+router.get('/work-areas', (req, res) => res.json(WORK_AREAS));
 
 router.post('/logout', (req, res) => {
   res.clearCookie(COOKIE);

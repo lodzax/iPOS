@@ -34,7 +34,7 @@ async function startApp(user) {
   $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
   $('#brandName').textContent = session.settings.business_name;
-  $('#userBox').textContent = `${user.full_name} · ${roleName(user.role)}`;
+  $('#userBox').textContent = `${user.full_name} · ${roleName(user.role)}${user.work_area ? ' · ' + user.work_area : ''}`;
   $('#appVersion').textContent = `Version ${session.settings.app_version}`;
   buildNav();
   if (!location.hash) location.hash = user.role === 'kitchen' ? '#/kitchen' : '#/dashboard';
@@ -42,7 +42,17 @@ async function startApp(user) {
   if (user.must_change) changePassword(true);
 }
 
+async function loadWorkAreas() {
+  const sel = $('#loginForm [name=work_area]');
+  if (sel.options.length > 1) return;
+  try {
+    (await api.get('/auth/work-areas')).forEach((a) => sel.add(new Option(a, a)));
+    try { sel.value = localStorage.getItem('work_area') || ''; } catch {}
+  } catch {}
+}
+
 function showLogin() {
+  loadWorkAreas();
   session.user = null;
   $('#app').classList.add('hidden');
   $('#login').classList.remove('hidden');
@@ -67,7 +77,8 @@ $('#loginForm').addEventListener('submit', async (e) => {
   box.classList.add('hidden');
   const f = e.target;
   try {
-    const user = await api.post('/auth/login', { username: f.username.value, password: f.password.value });
+    const user = await api.post('/auth/login', { username: f.username.value, password: f.password.value, work_area: f.work_area.value });
+    try { localStorage.setItem('work_area', f.work_area.value); } catch {}
     await startApp(user);
   } catch (err) { box.textContent = err.message; box.classList.remove('hidden'); }
 });

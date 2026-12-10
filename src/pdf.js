@@ -146,7 +146,7 @@ function drawReceipt(doc, s) {
   line();
   doc.font('Helvetica-Bold').fontSize(9).text(`${s.copy ? '*** COPY *** ' : ''}${s.status === 'voided' ? 'SALES RECEIPT — VOIDED' : 'SALES RECEIPT'}`, m, doc.y, { width: w, align: 'center' });
   doc.moveDown(0.3);
-  row('Receipt #', s.number); if (s.order_number) row('Order #', s.order_number, { bold: true }); row('Date', s.created_at); row('Cashier', s.cashier);
+  row('Receipt #', s.number); if (s.work_area) row('Area', s.work_area, { bold: true }); if (s.order_number) row('Order #', s.order_number, { bold: true }); row('Date', s.created_at); row('Cashier', s.cashier);
   if (s.customer_name) row('Customer', s.customer_name);
   line();
   for (const i of s.items) {
