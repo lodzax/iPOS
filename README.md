@@ -79,7 +79,7 @@ Run behind an HTTPS reverse proxy in production (session cookies become `Secure`
 
 ## Linux AppImage
 
-`./installer/build-appimage.sh` builds `installer/dist/InventoryPOS-<version>-x86_64.AppImage` (x86_64 Linux with glibc; Node.js is bundled). Make it executable and run it: it starts the server in the background and opens the browser; the first run shows the one-time administrator login. Data and `config.env` live in `~/.local/share/InventoryPOS`. Options: `--stop`, `--foreground`, `--background`, `--reset-admin-password`. By default it listens on this computer only; set `HOST=0.0.0.0` in `config.env` (and open the port in your firewall) for other computers. The build downloads the AppImage type-2 runtime and records its SHA-256 (set `RUNTIME_SHA256` to pin it).
+`./installer/build-appimage.sh` builds `installer/dist/InventoryPOS-<version>-x86_64.AppImage` (x86_64 Linux with glibc; Node.js is bundled). Make it executable and run it: it starts the server in the background and opens the browser; the first run shows the one-time administrator login. Data and `config.env` live in `~/.local/share/InventoryPOS`. Options: `--stop`, `--foreground`, `--background`, `--reset-admin-password`. By default it listens on this computer only; set `HOST=0.0.0.0` in `config.env` (and open the port in your firewall) for other computers. The build downloads the AppImage type-2 runtime and records its SHA-256 (set `RUNTIME_SHA256` to pin it). **Upgrading:** just run the new AppImage. If an older version's server is still running, the launcher restarts it as the new version (your data is kept and upgraded automatically); it never replaces a newer version that is already running.
 
 ## Receipt verification
 

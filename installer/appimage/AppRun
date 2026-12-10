@@ -24,7 +24,16 @@ PIDFILE="$DATA/server.pid"
 LOG="$DATA/server.log"
 PORT="$(sed -n 's/^[[:space:]]*PORT[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$CONFIG" | head -1)"; PORT="${PORT:-3000}"
 
-running() { [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null && tr "\\0" " " < "/proc/$(cat "$PIDFILE")/cmdline" 2>/dev/null | grep -q "usr/node/bin/node server.js"; }   # each launch mounts at a new path, so match the relative part
+running() { [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null && tr "\\0" " " 2>/dev/null < "/proc/$(cat "$PIDFILE")/cmdline" | grep -q "usr/node/bin/node server.js"; }   # each launch mounts at a new path, so match the relative part
+version_in() { sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1/package.json" 2>/dev/null | head -1; }
+# the version of the server that is running: each server runs from its own (still mounted) copy of the app
+running_version() { version_in "$(readlink "/proc/$(cat "$PIDFILE")/cwd" 2>/dev/null)"; }
+stop_server() {
+  kill "$(cat "$PIDFILE")" 2>/dev/null
+  i=0; while [ $i -lt 20 ] && running; do sleep 0.25; i=$((i + 1)); done
+  running && kill -9 "$(cat "$PIDFILE")" 2>/dev/null
+  rm -f "$PIDFILE"; sleep 0.3
+}
 say() { # show a message in a dialog if one is available, otherwise in the terminal
   if [ -n "$DISPLAY$WAYLAND_DISPLAY" ]; then
     if command -v zenity >/dev/null 2>&1; then zenity --info --no-markup --title="Inventory POS" --text="$1" 2>/dev/null && return; fi
@@ -45,6 +54,22 @@ case "$1" in
   --foreground)
     cd "$HERE/usr/app" && exec "$NODE" server.js ;;
 esac
+
+# A server from another version is already running: an older one is replaced by this version (your data is kept and upgraded
+# automatically); a newer one is left alone so an old download cannot run against a database a newer version has changed.
+if running; then
+  RV="$(running_version)"; MV="$(version_in "$HERE/usr/app")"
+  if [ -n "$RV" ] && [ -n "$MV" ] && [ "$RV" != "$MV" ]; then
+    if [ "$(printf '%s\n%s\n' "$RV" "$MV" | sort -V | head -n 1)" = "$RV" ]; then
+      echo "Inventory POS $RV is running; restarting it as $MV..."
+      stop_server
+    else
+      say "Inventory POS $RV (newer than this $MV) is already running, so it was not replaced.
+Open the newer download instead, or stop it first with:  $(basename "${APPIMAGE:-InventoryPOS.AppImage}") --stop"
+      exit 1
+    fi
+  fi
+fi
 
 if ! running; then
   [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 5242880 ] && rm -f "$LOG"
